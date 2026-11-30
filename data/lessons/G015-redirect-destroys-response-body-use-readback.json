@@ -1,0 +1,43 @@
+{
+  "id": "G015",
+  "title": "写接口返回200后页面立即跳转销毁响应体缓存时需做回查兜底",
+  "status": "active",
+  "severity": "error",
+  "scope": {
+    "tags": [
+      "playwright",
+      "patchright",
+      "receipt",
+      "navigation",
+      "race"
+    ],
+    "areas": [],
+    "paths": []
+  },
+  "keywords": [
+    "response.body",
+    "立即跳转",
+    "结果未确认",
+    "write_forwarded",
+    "回执超时",
+    "列表回查",
+    "navigation"
+  ],
+  "symptom": "真实写请求已发出且平台实际发布成功，但回执守卫等待超时返回 UNKNOWN / 结果未确认，日志显示 write_forwarded 已触发却未记录到回执解析结果",
+  "root_cause": "前端在收到提交接口 HTTP 200 响应后立即执行硬跳转或整页重定向，浏览器迅速销毁原文档的网络响应体缓存，导致异步 page.on('response') 中的 await response.body() 抛错并被吞掉",
+  "rule": "回执守卫需记录目标写请求的响应状态与诊断日志；当且仅当确认已转发本次检查点后的真实写请求（write_forwarded）且响应体因跳转竞态丢失时，结果观察器必须补充跳转目标页链接/参数回读或只读列表接口回查兜底，严禁在未发出写请求时凭空猜测成功",
+  "detect": [],
+  "enforcement": {
+    "level": "checklist",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-11-30",
+    "commit": "",
+    "cost_minutes": 20
+  },
+  "occurrences": [
+    "2026-11-30"
+  ],
+  "last_verified": "2026-11-30"
+}

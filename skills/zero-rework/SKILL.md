@@ -28,6 +28,8 @@ description: >-
 | 同一问题失败 ≥ 2 次，或用户明确反馈“还是不行 / 依然存在 / 又失败了” | **Workflow B** |
 | 纯项目内部前端、后端或桌面端逻辑修改（不涉及外部黑盒系统） | **Workflow C** |
 
+> **免检放行条款（减负）**：纯本地/前端字段映射、样式、正则与字数校验等不涉及外部页面或外部写接口的改动，直接走 **Workflow C**，跳过探针与真机干跑，仅跑单测与构建即可；但若是修复真实线上缺陷，收尾仍可顺手记一条项目经验（`P###`）。
+
 > **多平台防上下文滚雪球建议**：对接 ≥ 2 个外部平台时，推荐采用**「单平台单会话」**，或**「探针落盘精简摘要 `probe_summary_<platform>.json` 后，新开干净会话直接读摘要编码」**；严禁把大段原始 HTML 或上千行未过滤日志读入会话上下文。
 
 ## Workflow A：两轮探针取证 → 一次写对 → 受保护干跑
@@ -64,7 +66,7 @@ description: >-
 | --- | --- |
 | **G1** 离线回归 | 单元/集成测试与构建全过，多动作分支均走过真实路由守卫与状态机 |
 | **G2** 安全写验证 | 若支持无副作用草稿/预检且具备已登录环境，走真实主入口验真回执 |
-| **G3** 受保护干跑 | 走**真实业务主入口**完整跑通提交流程，仅在最后一跳拦截外发写请求并喂回同构响应（见 [受保护干跑指南](references/guarded-dry-run.md)） |
+| **G3** 受保护干跑 | 复用 [scripts/guarded_dry_run_template.py](scripts/guarded_dry_run_template.py) 走**真实业务主入口**（含真实本地配图与封面数据，禁止空骨架假数据），仅在最后一跳拦截外发写请求并断言 `blocked=False`、`outcome=SUBMITTED`、`reference` 非空（见 [受保护干跑指南](references/guarded-dry-run.md)）。**严禁用离线 mock 单测冒充真机 G2/G3 交付**；若受环境限制未跑真机 G2/G3，必须在交付报告首行显式标注「未跑真机 G2/G3」 |
 | **G4** 工作区整洁 | 临时探针留仓库外，业务仓库零杂物，`lessons.py scan --fail-on error` 零错误 |
 | **G5** 经验归档 | 将可复用反直觉陷阱按 `global` / `project` 分层执行 `lessons.py add` 或 `hit` / `noop`，并通过 `lessons.py audit` |
 
@@ -103,6 +105,7 @@ description: >-
 - [references/guarded-dry-run.md](references/guarded-dry-run.md)：G3 真实主入口受保护干跑模板与排障表。
 - [references/learning-loop.md](references/learning-loop.md)：双层经验库与双端生命周期钩子规范。
 - [scripts/two_round_probe_template.py](scripts/two_round_probe_template.py)：两轮合并探针可直接复用模板（内置拦截守卫、DOM 采样与精简摘要输出）。
+- [scripts/guarded_dry_run_template.py](scripts/guarded_dry_run_template.py)：通用 G2/G3 真实主入口受保护干跑模板（内置真实图片素材生成、最后一跳写拦截与三重硬断言）。
 - [scripts/probe_kit.py](scripts/probe_kit.py)：节点清单导出、脱敏抓包器与 `write_probe_summary` 摘要生成器。
 - [scripts/summarize_trace.py](scripts/summarize_trace.py)：抓包汇总与前置写请求/同地址多动作冲突分析器。
 - [scripts/lessons.py](scripts/lessons.py) 与 [scripts/lesson_hooks.py](scripts/lesson_hooks.py)：双层经验 CLI 与双端钩子。

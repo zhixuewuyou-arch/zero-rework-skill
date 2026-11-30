@@ -286,3 +286,87 @@ def test_cross_platform_install_py_and_sync_lessons_py_in_sandbox(tmp_path):
     assert (dst_mirror / "G099-new.json").is_file()
     assert not (dst_mirror / "P001-secret.json").exists()
 
+
+def test_guarded_dry_run_template_assets_intercept_and_assertions(tmp_path):
+    """校验通用 G2/G3 干跑模板：真实图片素材生成、最后一跳拦截与三重硬门禁断言。"""
+    import asyncio
+    import sys
+    import types
+
+    spec = importlib.util.spec_from_file_location("zr_guarded_dry_run", SCRIPTS_DIR / "guarded_dry_run_template.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["zr_guarded_dry_run"] = mod
+    spec.loader.exec_module(mod)
+
+    assets = mod.create_realistic_media_assets(tmp_path / "assets")
+    assert assets.body_image.is_file() and assets.body_image.read_bytes().startswith(b"\x89PNG")
+    assert assets.cover_image.is_file() and assets.cover_image.read_bytes().startswith(b"\x89PNG")
+
+    class _FakeRoute:
+        def __init__(self, url: str, method: str, post_data: str = ""):
+            self.request = types.SimpleNamespace(url=url, method=method, post_data=post_data)
+            self.fulfilled = None
+            self.continued = False
+
+        async def fulfill(self, *, status: int, content_type: str, body: str):
+            self.fulfilled = (status, content_type, json.loads(body))
+
+        async def continue_(self):
+            self.continued = True
+
+    class _FakeContext:
+        def __init__(self):
+            self.handlers = []
+
+        async def route(self, pattern: str, handler):
+            self.handlers.append((pattern, handler))
+
+    async def _run():
+        ctx = _FakeContext()
+
+        async def _entry():
+            _, handler = ctx.handlers[-1]
+            # 1) 非最终提交请求应透传 continue_()
+            autosave = _FakeRoute("https://api.example.com/publish", "POST", "save=0")
+            await handler(autosave)
+            assert autosave.continued is True and autosave.fulfilled is None
+            # 2) 最终提交请求应被拦截并回传合成 200 响应
+            final_req = _FakeRoute("https://api.example.com/publish", "POST", "save=1")
+            await handler(final_req)
+            assert final_req.fulfilled is not None and final_req.fulfilled[0] == 200
+            return {
+                "outcome": "SUBMITTED",
+                "reference": final_req.fulfilled[2]["data"]["id"],
+                "blocked": False,
+                "stages": ["upload", "checkpoint", "receipt"],
+            }
+
+        report = await mod.run_guarded_dry_run(
+            ctx,
+            run_entry=_entry,
+            guard_pattern="**/publish*",
+            is_final_submit=lambda req: "save=1" in (req.post_data or ""),
+            mock_response_body={"code": 0, "data": {"id": "dryrun-9001"}},
+            expected_outcome="SUBMITTED",
+            require_intercept=True,
+        )
+        assert report.outcome == "SUBMITTED"
+        assert report.reference == "dryrun-9001"
+        assert len(report.intercepted_writes) == 1
+
+        # 验证三重硬门禁在 blocked=True / 缺少拦截 / 缺少 reference 时必须报错。
+        for bad in (
+            mod.DryRunReport(mode="G3", outcome="SUBMITTED", reference="1", blocked=True, intercepted_writes=[{"url": "x"}]),
+            mod.DryRunReport(mode="G3", outcome="SUBMITTED", reference="1", blocked=False, intercepted_writes=[]),
+            mod.DryRunReport(mode="G3", outcome="SUBMITTED", reference="", blocked=False, intercepted_writes=[{"url": "x"}]),
+        ):
+            try:
+                mod.assert_dry_run_report(bad, expected_outcome="SUBMITTED", require_intercept=True)
+            except AssertionError:
+                pass
+            else:
+                raise AssertionError(f"Expected AssertionError for {bad}")
+
+    asyncio.run(_run())
+
+
