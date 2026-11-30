@@ -226,3 +226,63 @@ def test_probe_kit_and_summarize_trace_smoke(tmp_path):
             )
             report = mod.summarize(trace, {"POST"})
             assert "自动保存与正式提交共用接口" in report and "同地址多动作冲突" in report
+
+
+def test_cross_platform_install_py_and_sync_lessons_py_in_sandbox(tmp_path):
+    """在沙箱 HOME 中验证跨平台 install.py（增量合并、幂等、不覆盖已有经验）与 sync_lessons.py（仅同步 G###）。"""
+    spec_i = importlib.util.spec_from_file_location("zr_installer", REPO_ROOT / "install.py")
+    installer = importlib.util.module_from_spec(spec_i)
+    spec_i.loader.exec_module(installer)
+
+    spec_s = importlib.util.spec_from_file_location("zr_syncer", REPO_ROOT / "sync_lessons.py")
+    syncer = importlib.util.module_from_spec(spec_s)
+    spec_s.loader.exec_module(syncer)
+
+    fake_home = tmp_path / "home"
+    # 预置其他已有钩子与本机自定义 G001，验证 install.py 增量合并绝不覆盖。
+    agy_hooks_path = fake_home / ".gemini" / "config" / "hooks.json"
+    agy_hooks_path.parent.mkdir(parents=True)
+    agy_hooks_path.write_text(json.dumps({"other-hook": {"PreInvocation": []}}), encoding="utf-8")
+
+    codex_hooks_path = fake_home / ".codex" / "hooks.json"
+    codex_hooks_path.parent.mkdir(parents=True)
+    codex_hooks_path.write_text(
+        json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "echo keep"}]}]}}),
+        encoding="utf-8",
+    )
+
+    custom_g001 = fake_home / ".gemini" / "config" / "zero-rework-data" / "lessons" / "G001-page-evaluate-no-timeout-kwarg.json"
+    custom_g001.parent.mkdir(parents=True)
+    custom_g001.write_text('{"id": "G001", "custom_marker": true}\n', encoding="utf-8")
+
+    # 连续运行两次安装，验证幂等与跨端保留。
+    installer.install(home=fake_home, run_audit=False)
+    installer.install(home=fake_home, run_audit=False)
+
+    assert (fake_home / ".gemini" / "config" / "skills" / "zero-rework" / "SKILL.md").is_file()
+    assert (fake_home / ".agents" / "skills" / "zero-rework" / "SKILL.md").is_file()
+    assert json.loads(custom_g001.read_text(encoding="utf-8"))["custom_marker"] is True
+
+    agy_merged = json.loads(agy_hooks_path.read_text(encoding="utf-8"))
+    assert "other-hook" in agy_merged and "zero-rework" in agy_merged
+    codex_merged = json.loads(codex_hooks_path.read_text(encoding="utf-8"))
+    ups = codex_merged["hooks"]["UserPromptSubmit"]
+    assert len(ups) == 2 and any("echo keep" in json.dumps(item) for item in ups)
+
+    # 校验 Windows（含空格路径）与 POSIX 命令拼接格式。
+    assert installer.format_hook_command(r"C:\Program Files\Python\python.exe", Path(r"C:\a b\lessons.py"), "hook", "codex", is_windows=True).startswith('""')
+    assert "'" in installer.format_hook_command("/usr/bin/python3", Path("/Users/a b/lessons.py"), "hook", "antigravity", is_windows=False)
+
+    # 校验 sync_lessons.py 仅同步全局 G###，绝不同步 projects/*/P###。
+    proj_p = fake_home / ".gemini" / "config" / "zero-rework-data" / "projects" / "secret-proj" / "lessons" / "P001-secret.json"
+    proj_p.parent.mkdir(parents=True)
+    proj_p.write_text('{"id": "P001"}\n', encoding="utf-8")
+    new_g = fake_home / ".gemini" / "config" / "zero-rework-data" / "lessons" / "G099-new.json"
+    new_g.write_text('{"id": "G099"}\n', encoding="utf-8")
+
+    dst_mirror = tmp_path / "repo_data_mirror"
+    synced = syncer.sync_lessons(home=fake_home, dst_data=dst_mirror)
+    assert "G099-new.json" in synced
+    assert (dst_mirror / "G099-new.json").is_file()
+    assert not (dst_mirror / "P001-secret.json").exists()
+
