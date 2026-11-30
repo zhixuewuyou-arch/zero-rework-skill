@@ -1,0 +1,58 @@
+{
+  "id": "G011",
+  "title": "单元测试替身（Fake/Mock）禁止用 **kwargs 吞参，必须镜像真实函数签名与抓包结构",
+  "status": "active",
+  "severity": "warn",
+  "scope": {
+    "tags": [
+      "test-double"
+    ],
+    "areas": [
+      "testing"
+    ],
+    "paths": [
+      "**/test_*.py",
+      "**/*_test.py",
+      "**/check_*.py",
+      "**/*.spec.ts",
+      "**/*.test.ts"
+    ]
+  },
+  "keywords": [
+    "mock",
+    "fake",
+    "测试替身",
+    "kwargs",
+    "离线全绿",
+    "线上报错",
+    "签名"
+  ],
+  "symptom": "离线单测全部通过，一连上真实运行环境或真实第三方库立刻因参数或字段不匹配崩溃。",
+  "root_cause": "手写测试替身用 **kwargs 吞掉了真实接口根本不支持的参数，并用虚构的返回结构验证了错误的业务假设。",
+  "rule": "编写 Fake/Stub 时去掉兜底 **kwargs，严格保持与真实接口一致的参数签名，且测试响应夹具直接复制自实测抓包样本。",
+  "detect": [
+    {
+      "pattern": "async def (evaluate|click|fill|set_input_files)\\(self[^)]*\\*\\*\\w+",
+      "paths": [
+        "**/test_*.py",
+        "**/*_test.py",
+        "**/check_*.py"
+      ],
+      "severity": "warn",
+      "message": "测试替身使用了 **kwargs 兜底，会放过真实 API 不支持的参数；请严格对齐真实方法签名。"
+    }
+  ],
+  "enforcement": {
+    "level": "check",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-11-30",
+    "commit": "",
+    "cost_minutes": 0
+  },
+  "occurrences": [
+    "2026-11-30"
+  ],
+  "last_verified": "2026-11-30"
+}

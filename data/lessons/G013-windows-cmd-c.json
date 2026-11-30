@@ -1,0 +1,39 @@
+{
+  "id": "G013",
+  "title": "Windows 下 cmd /c 命令串含多对双引号时会被剥离首尾引号导致报错",
+  "status": "active",
+  "severity": "warn",
+  "scope": {
+    "tags": [
+      "error-handling"
+    ],
+    "areas": [
+      "cli-hook"
+    ],
+    "paths": []
+  },
+  "keywords": [
+    "cmd /c",
+    "hooks.json",
+    "双引号",
+    "Windows",
+    "exit status 1"
+  ],
+  "symptom": "钩子或脚本通过 cmd /c 执行报退出码 1，提示命令路径无法识别。",
+  "root_cause": "Windows cmd.exe /c 在命令以双引号开头且包含超过两处双引号时，会自动剥掉首尾引号，破坏中间两段路径的引号配对。",
+  "rule": "配置通过 cmd /c 执行的钩子或子进程命令时，无空格路径直接裸写，确含空格时在整条命令最外层再套一对双引号并通过 cmd /c 实测。",
+  "detect": [],
+  "enforcement": {
+    "level": "checklist",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-11-30",
+    "commit": "",
+    "cost_minutes": 0
+  },
+  "occurrences": [
+    "2026-11-30"
+  ],
+  "last_verified": "2026-11-30"
+}

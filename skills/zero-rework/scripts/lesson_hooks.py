@@ -1,0 +1,368 @@
+"""zero-rework 双端生命周期钩子与工作区扫描模块（兼容 Antigravity 与 OpenAI Codex）。"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any, Callable
+
+CODE_SUFFIXES = {
+    ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs",
+    ".vue", ".svelte", ".go", ".rs", ".java", ".kt", ".cs", ".cpp", ".c",
+}
+EXCLUDED_SEGMENTS = {".agents", ".gemini", ".codex", "tests", "__tests__", "test", "docs", "node_modules", ".venv", "venv"}
+SKIP_DIRS = {
+    ".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build",
+    ".next", "target", ".tox", ".mypy_cache", ".pytest_cache", ".idea", ".vscode",
+}
+CONTINUATION_REPLIES = {"继续", "接着做", "好的", "好", "ok", "continue", "go on", "proceed"}
+
+
+def list_workspace_files(workspace: Path, changed_only: bool) -> list[str]:
+    """列出工作区文件：Git 仓库优先调 git，非 Git 目录安全遍历源码并跳过依赖与构建产物目录。"""
+    if not workspace.is_dir():
+        return []
+    if (workspace / ".git").exists():
+        args = ["git", "-C", str(workspace), "status", "--porcelain"] if changed_only else \
+            ["git", "-C", str(workspace), "ls-files", "-co", "--exclude-standard"]
+        try:
+            proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", timeout=20, check=False)
+            if proc.returncode == 0:
+                if not changed_only:
+                    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+                return [
+                    line[3:].strip().strip('"').split(" -> ")[-1]
+                    for line in proc.stdout.splitlines()
+                    if len(line) > 3
+                ]
+        except (OSError, subprocess.SubprocessError):
+            pass
+    # 非 Git 目录安全回退遍历（上限 3000 个文件，避免意外扫描超大目录）。
+    results: list[str] = []
+    for root, dirs, filenames in os.walk(workspace):
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".git")]
+        for fname in filenames:
+            try:
+                results.append((Path(root) / fname).relative_to(workspace).as_posix())
+            except ValueError:
+                continue
+            if len(results) >= 3000:
+                return results
+    return results
+
+
+def scan_workspace_files(
+    workspace: Path,
+    lessons: list[dict[str, Any]],
+    *,
+    changed_only: bool,
+    path_match: Callable[[str, str], bool],
+) -> list[dict[str, Any]]:
+    """遍历工作区源码文件并执行经验 detect 正则扫描（支持 lesson-ok 行内豁免）。"""
+    candidates = list_workspace_files(workspace, changed_only)
+    findings: list[dict[str, Any]] = []
+    for lesson in lessons:
+        for rule in lesson.get("detect", []):
+            regex = re.compile(rule["pattern"], re.M)
+            for rel in candidates:
+                if not any(path_match(rel, pat) for pat in rule.get("paths", [])):
+                    continue
+                path = workspace / rel
+                if not path.is_file():
+                    continue
+                try:
+                    text = path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                lines = text.splitlines()
+                for match in regex.finditer(text):
+                    line_no = text.count("\n", 0, match.start()) + 1
+                    window = " ".join(lines[max(0, line_no - 2):line_no + match.group(0).count("\n")])
+                    if f"lesson-ok: {lesson['id']}" in window:
+                        continue
+                    findings.append({
+                        "id": lesson["id"],
+                        "severity": rule.get("severity", lesson["severity"]),
+                        "file": rel,
+                        "line": line_no,
+                        "message": rule.get("message", lesson["rule"]),
+                    })
+    return findings
+
+
+def state_dir() -> Path:
+    """返回存放各会话钩子状态的本机临时目录。"""
+    folder = Path(tempfile.gettempdir()) / "zero-rework-hook"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def state_path(conversation: str) -> Path:
+    """按会话 ID 生成安全的状态文件路径。"""
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", conversation or "default")[:80]
+    return state_dir() / f"{safe}.json"
+
+
+def is_production_code(rel: str) -> bool:
+    """跨项目判断相对路径是否属于业务或适配源码（排除测试、文档与配置目录）。"""
+    norm = rel.replace("\\", "/").lstrip("/")
+    parts = [p for p in norm.split("/") if p]
+    if not parts or any(seg in EXCLUDED_SEGMENTS for seg in parts[:-1]):
+        return False
+    name = parts[-1]
+    if Path(name).suffix.lower() not in CODE_SUFFIXES:
+        return False
+    lower = name.lower()
+    return not (
+        lower.startswith("test_")
+        or lower.endswith(("_test.py", "_test.go"))
+        or ".test." in lower
+        or ".spec." in lower
+    )
+
+
+def code_sigs(workspace: Path, candidate_files: set[str]) -> dict[str, list[int]]:
+    """计算工作区内候选业务源码文件的指纹（修改纳秒时间戳 + 字节数）。"""
+    if not workspace.is_dir():
+        return {}
+    sigs: dict[str, list[int]] = {}
+    for rel in sorted(candidate_files):
+        if not is_production_code(rel):
+            continue
+        fp = workspace / rel
+        try:
+            sigs[rel] = [fp.stat().st_mtime_ns, fp.stat().st_size] if fp.is_file() else [-1, -1]
+        except OSError:
+            continue
+    return sigs
+
+
+def lesson_sigs(dirs: list[Path]) -> dict[str, list[int]]:
+    """合并计算全局 G### 与当前项目 P### 经验档案指纹，用于识别本轮是否已归档经验。"""
+    sigs: dict[str, list[int]] = {}
+    for folder in dirs:
+        if not folder.is_dir():
+            continue
+        prefix = str(folder.resolve())
+        for fp in sorted(folder.glob("[GP][0-9][0-9][0-9]*.json")):
+            try:
+                st = fp.stat()
+                sigs[f"{prefix}:{fp.name}"] = [st.st_mtime_ns, st.st_size]
+            except OSError:
+                continue
+    return sigs
+
+
+def _detect_client(event: dict[str, Any], explicit: str = "auto") -> str:
+    """自动识别钩子来源客户端（antigravity 或 codex）。"""
+    if explicit in ("antigravity", "codex"):
+        return explicit
+    codex_keys = ("prompt", "session_id", "stop_hook_active", "last_assistant_message", "hook_event_name")
+    agy_keys = ("lastUserInput", "workspacePaths", "conversationId", "terminationReason", "fullyIdle", "hookEventName")
+    if any(k in event for k in codex_keys) and not any(k in event for k in agy_keys):
+        return "codex"
+    return "antigravity"
+
+
+def _event_workspace(event: dict[str, Any], resolve_ws: Callable[[str | None], Path]) -> Path:
+    paths = event.get("workspacePaths") or []
+    return resolve_ws(paths[0] if paths else event.get("cwd"))
+
+
+def _event_text(event: dict[str, Any]) -> str:
+    return str(event.get("lastUserInput") if "lastUserInput" in event else (event.get("prompt") or ""))
+
+
+def _event_conv_id(event: dict[str, Any], workspace: Path) -> str:
+    raw = event.get("conversationId") or event.get("session_id")
+    return str(raw) if raw else f"ws_{workspace.name}"
+
+
+def _matches_any(text: str, patterns: list[str]) -> bool:
+    return bool(text) and any(re.search(p, text, re.I) for p in patterns)
+
+
+def _init_state(workspace: Path, changed: set[str], ldirs: list[Path]) -> dict[str, Any]:
+    sigs = code_sigs(workspace, changed)
+    return {
+        "workspace": str(workspace),
+        "shown": [],
+        "recalled_text": "",
+        "recalled_paths": [],
+        "baseline_sigs": sigs,
+        "last_seen_input": "",
+        "last_rework_input": "",
+        "had_troubleshoot": False,
+        "closed_code_sigs": sigs,
+        "closed_lesson_sigs": lesson_sigs(ldirs),
+    }
+
+
+def pre_invocation_payload(
+    stdin_text: str,
+    *,
+    client: str = "auto",
+    script_path: Path,
+    resolve_ws: Callable[[str | None], Path],
+    lesson_dirs_fn: Callable[[Path], list[Path]],
+    config_fn: Callable[[Path], dict[str, Any]],
+    list_files_fn: Callable[[Path, bool], list[str]],
+    recall_fn: Callable[..., list[dict[str, Any]]],
+    brief_fn: Callable[[dict[str, Any]], str],
+) -> dict[str, Any]:
+    """前置召回钩子：兼容 Antigravity（PreInvocation）与 OpenAI Codex（UserPromptSubmit）。"""
+    event = json.loads(stdin_text) if stdin_text.strip() else {}
+    target_client = _detect_client(event, client)
+    workspace = _event_workspace(event, resolve_ws)
+    config, ldirs = config_fn(workspace), lesson_dirs_fn(workspace)
+    text = _event_text(event)
+    sfile = state_path(_event_conv_id(event, workspace))
+    state = json.loads(sfile.read_text(encoding="utf-8")) if sfile.is_file() else None
+    now = dt.datetime.now().timestamp()
+    # 文件扫描节流：首次必跑，之后同一会话至少间隔 15 秒才重新扫描。
+    ran_scan = state is None or now - float(state.get("scan_ts", 0)) >= 15
+    changed = set(list_files_fn(workspace, True)) if (ran_scan and workspace.is_dir()) else set()
+    if state is None:
+        state = _init_state(workspace, changed, ldirs)
+    if ran_scan:
+        state["scan_ts"] = now
+
+    rework = _matches_any(text, config.get("rework_patterns", []))
+    troubleshoot = rework or _matches_any(text, config.get("troubleshoot_patterns", []))
+    # 收到新一轮非简短承接的用户输入时，按本轮意图刷新排障标记，避免历史轮次粘连。
+    if text != state.get("last_seen_input", ""):
+        if text.strip().lower() not in CONTINUATION_REPLIES:
+            state["had_troubleshoot"] = troubleshoot
+        elif troubleshoot:
+            state["had_troubleshoot"] = True
+        state["last_seen_input"] = text
+
+    # 仅在用户输入更新或出现尚未召回过的新改动代码文件时触发召回，避免同一回合反复翻页注入。
+    text_changed = bool(text) and text != state.get("recalled_text", "")
+    cur_sigs = code_sigs(workspace, changed) if ran_scan else {}
+    base_sigs = state.get("baseline_sigs", {})
+    recalled_paths = set(state.get("recalled_paths", []))
+    fresh_paths = sorted(
+        rel for rel, sig in cur_sigs.items() if base_sigs.get(rel) != sig and rel not in recalled_paths
+    ) if ran_scan else []
+    lessons = recall_fn(
+        workspace=workspace,
+        text=text if text_changed else "",
+        paths=fresh_paths,
+        limit=int(config.get("max_inject", 6)),
+        exclude=set(state.get("shown", [])),
+    ) if (text_changed or fresh_paths) else []
+    if text_changed:
+        state["recalled_text"] = text
+    if fresh_paths:
+        state["recalled_paths"] = sorted(recalled_paths | set(fresh_paths))
+
+    parts: list[str] = []
+    if lessons:
+        parts.append(
+            f"zero-rework 历史经验提醒：以下经验与当前任务匹配，动工前请逐条落实；若某条不适用请说明原因。"
+            f"查看详情：`python \"{script_path}\" show <编号>`。"
+        )
+        parts += [brief_fn(lesson) for lesson in lessons]
+        state["shown"] = list(dict.fromkeys([*state.get("shown", []), *(lesson["id"] for lesson in lessons)]))
+    if rework and text != state.get("last_rework_input", ""):
+        parts.append(
+            "zero-rework 返工止损提醒：检测到问题重复出现或仍未解决，请立即切换至 Workflow B"
+            "（两振止损：先停手、一句话定性上次漏测原因、实测故障边界、按类根治）。"
+            f"交付前务必归档：已知经验复发运行 `python \"{script_path}\" hit <编号>`，"
+            f"新规律运行 `python \"{script_path}\" add --layer global|project --workspace \"{workspace}\" ...`。"
+        )
+        state["last_rework_input"] = text
+    sfile.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    if not parts:
+        return {}
+    joined = "\n".join(parts)
+    if target_client == "codex":
+        return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": joined}}
+    return {"injectSteps": [{"systemMessage": {"systemMessage": joined}}]}
+
+
+def stop_payload(
+    stdin_text: str,
+    *,
+    client: str = "auto",
+    script_path: Path,
+    resolve_ws: Callable[[str | None], Path],
+    lesson_dirs_fn: Callable[[Path], list[Path]],
+    config_fn: Callable[[Path], dict[str, Any]],
+    list_files_fn: Callable[[Path, bool], list[str]],
+) -> dict[str, Any]:
+    """回合结束钩子：兼容 Antigravity（continue）与 OpenAI Codex（block），仅排障改代码未归档时提醒一次。"""
+    event = json.loads(stdin_text) if stdin_text.strip() else {}
+    target_client = _detect_client(event, client)
+    if target_client == "codex":
+        if event.get("stop_hook_active", False):
+            return {}
+    else:
+        if (
+            event.get("terminationReason") != "NO_TOOL_CALL"
+            or not event.get("fullyIdle", True)
+            or event.get("continuationActive", False)
+        ):
+            return {}
+    workspace = _event_workspace(event, resolve_ws)
+    if not workspace.is_dir():
+        return {}
+    ldirs, config = lesson_dirs_fn(workspace), config_fn(workspace)
+    text = _event_text(event)
+    sfile = state_path(_event_conv_id(event, workspace))
+    state = json.loads(sfile.read_text(encoding="utf-8")) if sfile.is_file() else _init_state(workspace, set(), ldirs)
+    if _matches_any(text, [*config.get("rework_patterns", []), *config.get("troubleshoot_patterns", [])]):
+        state["had_troubleshoot"] = True
+    cur_code = code_sigs(workspace, set(list_files_fn(workspace, True)))
+    cur_lessons = lesson_sigs(ldirs)
+    prev_code = state.get("closed_code_sigs", {})
+    edited = [rel for rel, sig in cur_code.items() if prev_code.get(rel) != sig]
+    lessons_touched = cur_lessons != state.get("closed_lesson_sigs", {})
+    state["closed_code_sigs"] = cur_code
+    state["closed_lesson_sigs"] = cur_lessons
+    sfile.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    if not state.get("had_troubleshoot") or not edited or lessons_touched:
+        return {}
+    preview = ", ".join(edited[:4]) + (" ..." if len(edited) > 4 else "")
+    reason = (
+        f"zero-rework 排障收尾复盘：本次排障修改了代码 ({preview})，结束前请按双层规则完成一次经验归档：\n"
+        f"1. 跨项目还会遇到的框架/浏览器/协议/单测共性陷阱 → 运行 `python \"{script_path}\" add --layer global ...`；\n"
+        f"2. 绑定当前项目或特定外部站点的私有陷阱 → 运行 `python \"{script_path}\" add --layer project --workspace \"{workspace}\" ...`；\n"
+        f"3. 已知经验复发 → 运行 `python \"{script_path}\" hit <编号>`；若仅为普通修复无复用陷阱 → 运行 `python \"{script_path}\" noop --workspace \"{workspace}\" --reason \"...\"`。\n"
+        "完成后再向用户输出最终总结。"
+    )
+    decision = "block" if target_client == "codex" else "continue"
+    return {"decision": decision, "reason": reason}
+
+
+def mark_noop(
+    reason: str,
+    *,
+    workspace: Path,
+    lesson_dirs_fn: Callable[[Path], list[Path]],
+    list_files_fn: Callable[[Path, bool], list[str]],
+) -> int:
+    """标记指定工作区的当前代码改动已完成复盘且无需新增经验。"""
+    changed = set(list_files_fn(workspace, True)) if workspace.is_dir() else set()
+    cur_code = code_sigs(workspace, changed)
+    cur_lessons = lesson_sigs(lesson_dirs_fn(workspace))
+    target_ws = os.path.normcase(str(workspace.resolve()))
+    updated = 0
+    for sfile in state_dir().glob("*.json"):
+        try:
+            state = json.loads(sfile.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if state.get("workspace") and os.path.normcase(str(state["workspace"])) != target_ws:
+            continue
+        state["closed_code_sigs"] = cur_code
+        state["closed_lesson_sigs"] = cur_lessons
+        state["last_noop"] = reason
+        sfile.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        updated += 1
+    return updated

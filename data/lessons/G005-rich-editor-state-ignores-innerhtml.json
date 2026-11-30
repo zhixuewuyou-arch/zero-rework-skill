@@ -1,0 +1,56 @@
+{
+  "id": "G005",
+  "title": "富文本与受控编辑器忽略直接改写 innerHTML，须走原生导入、粘贴或键盘输入",
+  "status": "active",
+  "severity": "warn",
+  "scope": {
+    "tags": [
+      "browser-dom",
+      "rich-editor",
+      "playwright"
+    ],
+    "areas": [
+      "editor",
+      "dom-interaction"
+    ],
+    "paths": [
+      "**/*adapter*.py",
+      "**/*editor*.py"
+    ]
+  },
+  "keywords": [
+    "innerhtml",
+    "contenteditable",
+    "富文本",
+    "编辑器",
+    "按钮灰色",
+    "状态未更新"
+  ],
+  "symptom": "页面编辑区文字看似已填入，但提交按钮依然置灰禁用，或提交后内容为空。",
+  "root_cause": "富文本与前端受控组件在内存中独立维护文档状态，直接赋值 innerHTML 不会触发框架内部状态变更。",
+  "rule": "先用探针确认编辑器模型；优先使用页面原生文件导入能力，其次派发剪贴板 paste 事件或键盘输入，并用按钮可用/字数统计等业务信号验真。",
+  "detect": [
+    {
+      "pattern": "innerHTML\\s*=",
+      "paths": [
+        "**/*adapter*.py",
+        "**/*editor*.py"
+      ],
+      "severity": "warn",
+      "message": "直接赋值 innerHTML 不会更新富文本或受控组件状态；请改用原生导入/粘贴/键盘输入，确属兜底请注明 lesson-ok: G005。"
+    }
+  ],
+  "enforcement": {
+    "level": "check",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-11-30",
+    "commit": "",
+    "cost_minutes": 0
+  },
+  "occurrences": [
+    "2026-11-30"
+  ],
+  "last_verified": "2026-11-30"
+}

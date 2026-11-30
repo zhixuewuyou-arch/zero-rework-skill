@@ -1,0 +1,56 @@
+{
+  "id": "G003",
+  "title": "跨子域或跨主机调接口改用浏览器上下文请求，避免页面内 fetch 撞上 CORS",
+  "status": "active",
+  "severity": "warn",
+  "scope": {
+    "tags": [
+      "playwright",
+      "http-cors"
+    ],
+    "areas": [
+      "probe",
+      "api-client"
+    ],
+    "paths": [
+      "**/*probe*.py",
+      "**/*scraper*.py",
+      "**/*auth*.py"
+    ]
+  },
+  "keywords": [
+    "fetch",
+    "cors",
+    "跨域",
+    "跨子域",
+    "context.request",
+    "同源策略"
+  ],
+  "symptom": "浏览器已正常登录，但在页面 evaluate 脚本里请求另一子域名接口始终失败或返回空。",
+  "root_cause": "页面内脚本受浏览器同源策略（CORS）约束，跨子域 fetch 未配置跨域响应头时会被直接拦截。",
+  "rule": "页面脚本内仅请求同源相对路径；跨子域或跨主机读取接口统一改用 page.context.request（自动携带会话 Cookie 且不受 CORS 限制）。",
+  "detect": [
+    {
+      "pattern": "fetch\\(\\s*['\\\"]https?://",
+      "paths": [
+        "**/*probe*.py",
+        "**/*scraper*.py"
+      ],
+      "severity": "warn",
+      "message": "页面脚本内对绝对网址执行 fetch 易触发 CORS 拦截，跨域名请改用 page.context.request。"
+    }
+  ],
+  "enforcement": {
+    "level": "check",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-11-30",
+    "commit": "",
+    "cost_minutes": 0
+  },
+  "occurrences": [
+    "2026-11-30"
+  ],
+  "last_verified": "2026-11-30"
+}

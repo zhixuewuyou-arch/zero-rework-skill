@@ -1,0 +1,46 @@
+{
+  "id": "G010",
+  "title": "提交检查点之前的初始化建档与自动保存写请求必须显式放行",
+  "status": "active",
+  "severity": "error",
+  "scope": {
+    "tags": [
+      "idempotency-guard",
+      "state-lifecycle"
+    ],
+    "areas": [
+      "receipt-guard",
+      "state-machine"
+    ],
+    "paths": [
+      "**/*receipt*.py",
+      "**/*guard*.py"
+    ]
+  },
+  "keywords": [
+    "检查点",
+    "checkpoint",
+    "自动保存",
+    "autosave",
+    "初始化草稿",
+    "出错了",
+    "前置请求"
+  ],
+  "symptom": "点击正式提交后服务端直接报错，或编辑期间自动保存全部失败。",
+  "root_cause": "请求守卫在进入提交检查点前把前端初始化草稿或自动保存写请求一刀切拦截，导致上下文缺少服务端生成的草稿 ID。",
+  "rule": "通过抓包识别编辑期必需的初始化与自动保存写请求，在检查点前显式放行，并用请求体区分字段确保它们不占用最终提交回执槽位。",
+  "detect": [],
+  "enforcement": {
+    "level": "checklist",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-11-30",
+    "commit": "",
+    "cost_minutes": 0
+  },
+  "occurrences": [
+    "2026-11-30"
+  ],
+  "last_verified": "2026-11-30"
+}

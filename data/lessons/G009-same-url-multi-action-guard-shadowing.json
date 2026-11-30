@@ -1,0 +1,45 @@
+{
+  "id": "G009",
+  "title": "同一接口地址承载多动作时，路由守卫须按当前预期动作裁剪监听规则",
+  "status": "active",
+  "severity": "error",
+  "scope": {
+    "tags": [
+      "idempotency-guard"
+    ],
+    "areas": [
+      "receipt-guard",
+      "routing"
+    ],
+    "paths": [
+      "**/*receipt*.py",
+      "**/*guard*.py"
+    ]
+  },
+  "keywords": [
+    "同一接口",
+    "回执",
+    "UNKNOWN",
+    "route",
+    "save_draft",
+    "动作冲突",
+    "误拦"
+  ],
+  "symptom": "保存草稿正常，但正式提交时请求被守卫当成“动作不匹配”拦截中断，导致拿不到回执。",
+  "root_cause": "多个动作共用同一 URL，而路由匹配器按静态列表顺序命中第一条规则（存草稿）后，直接判定正式提交动作不符。",
+  "rule": "当不同业务动作共用同一接口路径时，守卫实例初始化只保留当前预期动作对应的规则，并在单测中将所有动作都走真实路由入口验证。",
+  "detect": [],
+  "enforcement": {
+    "level": "checklist",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-11-30",
+    "commit": "",
+    "cost_minutes": 12
+  },
+  "occurrences": [
+    "2026-11-30"
+  ],
+  "last_verified": "2026-11-30"
+}

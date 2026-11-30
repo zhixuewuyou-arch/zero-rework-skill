@@ -1,0 +1,58 @@
+{
+  "id": "G002",
+  "title": "探针、守卫与外部对接代码禁止静默吞掉宽泛异常",
+  "status": "active",
+  "severity": "warn",
+  "scope": {
+    "tags": [
+      "error-handling",
+      "playwright"
+    ],
+    "areas": [
+      "probe",
+      "guard",
+      "integration"
+    ],
+    "paths": [
+      "**/*probe*.py",
+      "**/*receipt*.py",
+      "**/*guard*.py"
+    ]
+  },
+  "keywords": [
+    "except",
+    "return none",
+    "静默",
+    "吞异常",
+    "无日志",
+    "排查困难"
+  ],
+  "symptom": "底层代码每次调用都抛异常崩溃，但上层只拿到 None，误以为业务条件未满足而白白轮询超时。",
+  "root_cause": "写出无日志的 except Exception: return None，将参数错误、网络异常与正常空结果彻底混为一谈。",
+  "rule": "捕获宽泛异常时必须记录异常类型与上下文日志（或写入诊断结构），否则应收窄为明确的预期异常类型。",
+  "detect": [
+    {
+      "pattern": "except Exception:[ \\t]*\\r?\\n[ \\t]*return None\\b",
+      "paths": [
+        "**/*probe*.py",
+        "**/*receipt*.py",
+        "**/*guard*.py"
+      ],
+      "severity": "warn",
+      "message": "宽泛捕获 Exception 后直接静默返回 None，请补充日志记录异常原因或收窄异常类型。"
+    }
+  ],
+  "enforcement": {
+    "level": "check",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-11-30",
+    "commit": "",
+    "cost_minutes": 0
+  },
+  "occurrences": [
+    "2026-11-30"
+  ],
+  "last_verified": "2026-11-30"
+}

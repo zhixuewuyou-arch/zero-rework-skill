@@ -1,0 +1,45 @@
+{
+  "id": "G012",
+  "title": "涉及外部页面或第三方接口时，未跑通真实业务主入口受保护干跑前严禁交付",
+  "status": "active",
+  "severity": "error",
+  "scope": {
+    "tags": [
+      "e2e-verification",
+      "playwright"
+    ],
+    "areas": [
+      "process",
+      "verification"
+    ],
+    "paths": [
+      "**/*adapter*.py",
+      "**/*client*.py"
+    ]
+  },
+  "keywords": [
+    "请测试",
+    "已修好",
+    "干跑",
+    "dry run",
+    "反复返工",
+    "真实入口"
+  ],
+  "symptom": "连续多轮让用户手工试错，每次修复一层又暴露出下一层故障。",
+  "root_cause": "自测仅停留在局部函数或“按钮亮起”，没有通过真实业务主入口串联前置校验、交互、守卫与回执解析。",
+  "rule": "交付前必须从真实业务主入口跑通受保护干跑（仅在网络最后一跳拦截外部写操作并返回抓包样本），无法验证的环节如实声明。",
+  "detect": [],
+  "enforcement": {
+    "level": "checklist",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-11-30",
+    "commit": "",
+    "cost_minutes": 77
+  },
+  "occurrences": [
+    "2026-11-30"
+  ],
+  "last_verified": "2026-11-30"
+}

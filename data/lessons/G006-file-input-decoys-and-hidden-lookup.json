@@ -1,0 +1,57 @@
+{
+  "id": "G006",
+  "title": "文件上传框须提防预置诱饵框，且严禁按可见性过滤隐藏的 input[type=file]",
+  "status": "active",
+  "severity": "warn",
+  "scope": {
+    "tags": [
+      "browser-dom",
+      "file-upload",
+      "playwright"
+    ],
+    "areas": [
+      "upload",
+      "dom-interaction"
+    ],
+    "paths": [
+      "**/*adapter*.py",
+      "**/*upload*.py"
+    ]
+  },
+  "keywords": [
+    "input[type=file]",
+    "上传",
+    "导入",
+    "隐藏",
+    "诱饵",
+    "set_input_files",
+    "accept"
+  ],
+  "symptom": "上传文件传进了反馈挂件或无关附件框，或一直报错找不到文件上传输入框。",
+  "root_cause": "页面常预置隐藏挂件上传框，真正的目标上传框往往在点击二级菜单后才挂载，且其 DOM 节点本身处于隐藏态。",
+  "rule": "点开上传菜单前后分别导出全部 input[type=file] 对比增量；用 accept 属性配合外层容器精准定位，并按已挂载（attached）而非可见（visible）查找。",
+  "detect": [
+    {
+      "pattern": "first_visible\\([^\\n]*(file_input|_file['\\\"\\]]|input\\[type=['\\\"]?file)",
+      "paths": [
+        "**/*adapter*.py",
+        "**/*upload*.py"
+      ],
+      "severity": "warn",
+      "message": "文件上传 input[type=file] 通常处于隐藏状态，请按已挂载（attached）定位，勿按可见性过滤。"
+    }
+  ],
+  "enforcement": {
+    "level": "check",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-11-30",
+    "commit": "",
+    "cost_minutes": 0
+  },
+  "occurrences": [
+    "2026-11-30"
+  ],
+  "last_verified": "2026-11-30"
+}

@@ -1,0 +1,138 @@
+{
+  "tag_aliases": {
+    "playwright": [
+      "playwright",
+      "patchright",
+      "page.evaluate",
+      "locator",
+      "浏览器自动化",
+      "自动化脚本"
+    ],
+    "browser-dom": [
+      "dom",
+      "选择器",
+      "selector",
+      "元素",
+      "输入框",
+      "点击",
+      "前端页面",
+      "webview"
+    ],
+    "http-cors": [
+      "cors",
+      "跨域",
+      "同源策略",
+      "跨子域",
+      "context.request",
+      "fetch"
+    ],
+    "auth-cookie": [
+      "cookie",
+      "httponly",
+      "samesite",
+      "登录态",
+      "会话凭据",
+      "扫码登录"
+    ],
+    "rich-editor": [
+      "富文本",
+      "contenteditable",
+      "innerhtml",
+      "prosemirror",
+      "draft.js",
+      "ueditor",
+      "iframe编辑器"
+    ],
+    "file-upload": [
+      "input[type=file]",
+      "文件上传",
+      "导入文档",
+      "上传框",
+      "set_input_files",
+      "filechooser"
+    ],
+    "modal-overlay": [
+      "弹窗",
+      "遮罩",
+      "裁剪",
+      "浮层",
+      "遮挡",
+      "popover",
+      "modal",
+      "dialog",
+      "intercepts pointer events"
+    ],
+    "state-lifecycle": [
+      "卸载",
+      "unmount",
+      "动态销毁",
+      "页面跳转",
+      "重定向",
+      "竞态"
+    ],
+    "idempotency-guard": [
+      "回执",
+      "幂等",
+      "守卫",
+      "检查点",
+      "checkpoint",
+      "自动保存",
+      "autosave",
+      "route",
+      "重复提交"
+    ],
+    "test-double": [
+      "mock",
+      "fake",
+      "stub",
+      "测试替身",
+      "单测夹具",
+      "fixture",
+      "签名不一致"
+    ],
+    "error-handling": [
+      "静默吞错",
+      "吞异常",
+      "except exception",
+      "return none",
+      "无日志"
+    ],
+    "e2e-verification": [
+      "干跑",
+      "dry run",
+      "请测试",
+      "真实入口",
+      "端到端验证"
+    ]
+  },
+  "rework_patterns": [
+    "还是不行",
+    "依然",
+    "又失败",
+    "没修好",
+    "还是失败",
+    "仍然",
+    "反复",
+    "still broken",
+    "still fail",
+    "again"
+  ],
+  "troubleshoot_patterns": [
+    "zero-rework",
+    "修复",
+    "排障",
+    "排查",
+    "报错",
+    "失败",
+    "异常",
+    "超时",
+    "卡住",
+    "不生效",
+    "bug",
+    "fix",
+    "broken",
+    "timeout",
+    "error"
+  ],
+  "max_inject": 6
+}

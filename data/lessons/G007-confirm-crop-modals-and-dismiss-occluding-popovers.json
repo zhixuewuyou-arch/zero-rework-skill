@@ -1,0 +1,48 @@
+{
+  "id": "G007",
+  "title": "上传后检查非 button 裁剪确认窗，选择标签后主动收起遮挡浮层",
+  "status": "active",
+  "severity": "warn",
+  "scope": {
+    "tags": [
+      "browser-dom",
+      "modal-overlay",
+      "playwright"
+    ],
+    "areas": [
+      "upload",
+      "dom-interaction"
+    ],
+    "paths": [
+      "**/*adapter*.py",
+      "**/*modal*.py"
+    ]
+  },
+  "keywords": [
+    "裁剪",
+    "确认",
+    "弹窗",
+    "浮层",
+    "遮挡",
+    "popover",
+    "intercepts pointer events",
+    "点击超时"
+  ],
+  "symptom": "图片上传后流程卡住不动，或点击下方输入框/提交按钮时一直超时失败。",
+  "root_cause": "上传后弹出的裁剪确认按钮可能是 div/span 而非 button；标签或下拉浮层选完后未自动收起，拦截了后续鼠标事件。",
+  "rule": "上传后等待 1.5–2 秒再次导出弹窗节点并完成确认；下拉选择器用完主动关闭；遇到点击超时直接查日志中 intercepts pointer events 指向的遮挡元素。",
+  "detect": [],
+  "enforcement": {
+    "level": "checklist",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-11-30",
+    "commit": "",
+    "cost_minutes": 0
+  },
+  "occurrences": [
+    "2026-11-30"
+  ],
+  "last_verified": "2026-11-30"
+}

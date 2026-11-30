@@ -1,0 +1,55 @@
+{
+  "id": "G001",
+  "title": "Page.evaluate 不支持 timeout 参数，须用外层超时包裹",
+  "status": "active",
+  "severity": "error",
+  "scope": {
+    "tags": [
+      "playwright",
+      "error-handling"
+    ],
+    "areas": [
+      "browser-automation",
+      "probe"
+    ],
+    "paths": [
+      "**/*probe*.py",
+      "**/*adapter*.py",
+      "**/*browser*.py",
+      "**/*scraper*.py"
+    ]
+  },
+  "keywords": [
+    "evaluate",
+    "timeout",
+    "TypeError",
+    "超时",
+    "page.evaluate"
+  ],
+  "symptom": "页面脚本调用每次都触发参数异常，若被外层宽泛捕获还会伪装成超时或未登录。",
+  "root_cause": "Playwright/Patchright 的页面级 Page.evaluate 不接受 timeout 关键字参数（仅 Locator.evaluate 支持），传入即抛 TypeError。",
+  "rule": "调用页面级 page.evaluate 时一律用外层 asyncio.timeout() 控制超时；对接底层库前先用 inspect.signature 核验真实方法签名。",
+  "detect": [
+    {
+      "pattern": "\\bpage\\.evaluate\\([^\\n]*\\btimeout\\s*=",
+      "paths": [
+        "**/*.py"
+      ],
+      "severity": "error",
+      "message": "Page.evaluate 没有 timeout 参数，请改用外层 asyncio.timeout() 包裹。"
+    }
+  ],
+  "enforcement": {
+    "level": "check",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-11-30",
+    "commit": "",
+    "cost_minutes": 8
+  },
+  "occurrences": [
+    "2026-11-30"
+  ],
+  "last_verified": "2026-11-30"
+}

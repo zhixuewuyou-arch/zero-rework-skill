@@ -1,0 +1,45 @@
+{
+  "id": "G008",
+  "title": "每次选中后即卸载销毁的动态输入框，循环内必须逐次重开重取",
+  "status": "active",
+  "severity": "warn",
+  "scope": {
+    "tags": [
+      "browser-dom",
+      "state-lifecycle",
+      "playwright"
+    ],
+    "areas": [
+      "dom-interaction"
+    ],
+    "paths": [
+      "**/*adapter*.py"
+    ]
+  },
+  "keywords": [
+    "循环",
+    "第二个",
+    "卸载",
+    "unmount",
+    "定位器失效",
+    "多标签",
+    "多选"
+  ],
+  "symptom": "循环添加第一项成功，到第二项时等待输入框超时失败。",
+  "root_cause": "前端组件在每次选中条目后直接销毁搜索输入框并收起入口，循环复用了第一轮已失效的旧定位器。",
+  "rule": "在循环中操作动态增删组件时，每一轮迭代都重新点击展开入口并重新获取输入框定位器，禁止跨轮次缓存定位器。",
+  "detect": [],
+  "enforcement": {
+    "level": "checklist",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-11-30",
+    "commit": "",
+    "cost_minutes": 0
+  },
+  "occurrences": [
+    "2026-11-30"
+  ],
+  "last_verified": "2026-11-30"
+}

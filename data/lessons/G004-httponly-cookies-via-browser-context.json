@@ -1,0 +1,45 @@
+{
+  "id": "G004",
+  "title": "HttpOnly 登录态 Cookie 在页面脚本中不可见，须通过上下文接口读取",
+  "status": "active",
+  "severity": "info",
+  "scope": {
+    "tags": [
+      "playwright",
+      "auth-cookie"
+    ],
+    "areas": [
+      "auth",
+      "probe"
+    ],
+    "paths": [
+      "**/*probe*.py",
+      "**/*auth*.py",
+      "**/*session*.py"
+    ]
+  },
+  "keywords": [
+    "cookie",
+    "httponly",
+    "document.cookie",
+    "登录态",
+    "会话"
+  ],
+  "symptom": "用户已登录成功，但通过 document.cookie 读取核心令牌或会话标识始终为空。",
+  "root_cause": "服务端常将关键会话 Cookie 设为 HttpOnly，禁止前端 JavaScript 访问，仅在浏览器上下文层可见。",
+  "rule": "读取鉴权或身份类 Cookie 时一律使用 context.cookies(urls)，并对经过 URL 编码的展示字段执行解码。",
+  "detect": [],
+  "enforcement": {
+    "level": "checklist",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-11-30",
+    "commit": "",
+    "cost_minutes": 0
+  },
+  "occurrences": [
+    "2026-11-30"
+  ],
+  "last_verified": "2026-11-30"
+}
