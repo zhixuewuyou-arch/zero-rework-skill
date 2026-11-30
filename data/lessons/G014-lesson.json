@@ -1,0 +1,44 @@
+{
+  "id": "G014",
+  "title": "沙盒桌面不可见时先接账号入口再复用真实登录态静默探针",
+  "status": "active",
+  "severity": "warn",
+  "scope": {
+    "tags": [
+      "playwright",
+      "patchright",
+      "desktop",
+      "auth",
+      "probe",
+      "ux"
+    ],
+    "areas": [],
+    "paths": []
+  },
+  "keywords": [
+    "沙盒桌面",
+    "exebox",
+    "Default桌面",
+    "扫码登录",
+    "账号入口",
+    "复用Profile",
+    "静默探针"
+  ],
+  "symptom": "在命令执行器里直接拉起有头浏览器扫码登录窗口却超时无响应，用户屏幕看不到弹窗；强行给用户发手敲命令行登临时目录也体验极差且走偏",
+  "root_cause": "代理工具的子进程位于隔离 Windows 桌面（如 WinSta0\\exebox-*），与用户真实交互桌面（WinSta0\\Default）物理隔离；应用宿主服务本就运行在真实桌面，可原生弹出登录窗并将持久化 Profile 落盘",
+  "rule": "智能体终端位于隔离沙盒桌面导致弹窗浏览器用户不可见时，应先用公开接口/静态脚本摸底并接通应用自身的插件与账号登录入口让用户在真实桌面扫码，严禁让用户手敲命令登临时目录；待账号登好后再复用其真实已登录 Profile 在后台静默抓 DOM 与接口轨迹",
+  "detect": [],
+  "enforcement": {
+    "level": "checklist",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-11-30",
+    "commit": "",
+    "cost_minutes": 25
+  },
+  "occurrences": [
+    "2026-11-30"
+  ],
+  "last_verified": "2026-11-30"
+}

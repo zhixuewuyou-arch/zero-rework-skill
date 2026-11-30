@@ -10,11 +10,13 @@
 """
 from __future__ import annotations
 
+from collections import defaultdict
 import json
 import re
 import time
 from pathlib import Path
 from typing import Any, Iterable
+from urllib.parse import parse_qs, urlsplit
 
 _SECRET_KEY = re.compile(r"token|cookie|sign|secret|password|passwd|auth|ticket|session|nonce", re.I)
 _WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -59,16 +61,20 @@ async def dump_inventory(page: Any, stage: str) -> list[dict[str, Any]]:
     return out
 
 
-def _parse_json(text: str | None) -> Any:
+def _parse_body(text: str | None) -> Any:
     if not text:
         return None
-    text = text.strip()
-    if not text.startswith(("{", "[")):
-        return None
-    try:
-        return json.loads(text)
-    except ValueError:
-        return None
+    stripped = text.strip()
+    if stripped.startswith(("{", "[")):
+        try:
+            return json.loads(stripped)
+        except ValueError:
+            return None
+    if "=" in stripped and not stripped.startswith("--") and len(stripped) <= 256_000:
+        parsed = parse_qs(stripped, keep_blank_values=True)
+        if parsed:
+            return {k: (v[0] if len(v) == 1 else v) for k, v in parsed.items()}
+    return None
 
 
 def _shape(body: Any) -> tuple[list[str], dict[str, Any]]:
@@ -129,7 +135,7 @@ class NetworkRecorder:
             return "<binary>"
 
     def _row(self, request: Any) -> dict[str, Any]:
-        keys, scalars = _shape(_parse_json(self._body(request)))
+        keys, scalars = _shape(_parse_body(self._body(request)))
         return {"ts": round(time.time(), 3), "phase": self.phase, "action": self.action,
                 "method": request.method.upper(), "url": request.url,
                 "request_keys": keys, "request_scalars": scalars}
@@ -156,7 +162,7 @@ class NetworkRecorder:
             text = await response.text() if len(await response.body()) <= 256_000 else ""
         except Exception:
             text = ""
-        keys, scalars = _shape(_parse_json(text))
+        keys, scalars = _shape(_parse_body(text))
         self._write({**row, "status": response.status, "response_keys": keys, "response_scalars": scalars})
 
     def _on_failed(self, request: Any) -> None:
@@ -164,3 +170,124 @@ class NetworkRecorder:
         # 本工具主动拦截的请求已由 _route 写入，跳过其派生的重复失败事件。
         if self._wanted(request) and "BLOCKED_BY_CLIENT" not in failure:
             self._write({**self._row(request), "status": None, "failed": failure})
+
+
+def _compact_inventory(frames: list[dict[str, Any]]) -> dict[str, Any]:
+    """将多帧节点清单压缩为无原始 HTML 的精简选择器摘要，防止大上下文滚雪球。"""
+    file_inputs, editables, dialogs, controls = [], [], [], []
+    for frame in frames or []:
+        if not isinstance(frame, dict) or frame.get("error"):
+            continue
+        file_inputs.extend(frame.get("fileInputs") or [])
+        editables.extend(frame.get("editables") or [])
+        dialogs.extend(frame.get("dialogs") or [])
+        controls.extend(frame.get("controls") or [])
+    return {
+        "file_inputs": file_inputs[:20],
+        "editables": editables[:25],
+        "dialogs": dialogs[:15],
+        "controls": controls[:30],
+    }
+
+
+def _compact_trace_endpoints(trace_path: Path | None) -> list[dict[str, Any]]:
+    if not trace_path or not trace_path.is_file():
+        return []
+    grouped: dict[tuple[str, str], dict[str, Any]] = defaultdict(lambda: {
+        "count": 0, "phases": [], "actions": set(), "statuses": set(),
+        "blocked": 0, "req_keys": set(), "resp_keys": set(), "scalars": [],
+    })
+    for line in trace_path.read_text(encoding="utf-8-sig").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        parts = urlsplit(str(row.get("url") or ""))
+        norm = f"{parts.scheme}://{parts.netloc}{parts.path}" if parts.scheme and parts.netloc else str(row.get("url") or "")
+        bucket = grouped[(str(row.get("method") or "POST").upper(), norm)]
+        bucket["count"] += 1
+        phase = str(row.get("phase") or "")
+        if phase and phase not in bucket["phases"]:
+            bucket["phases"].append(phase)
+        if row.get("action"):
+            bucket["actions"].add(str(row["action"]))
+        if row.get("status") is not None:
+            bucket["statuses"].add(row["status"])
+        bucket["blocked"] += int(bool(row.get("blocked")))
+        bucket["req_keys"].update(map(str, row.get("request_keys") or []))
+        bucket["resp_keys"].update(map(str, row.get("response_keys") or []))
+        if isinstance(row.get("request_scalars"), dict):
+            bucket["scalars"].append(row["request_scalars"])
+
+    out: list[dict[str, Any]] = []
+    for (method, url), info in sorted(grouped.items(), key=lambda x: (-x[1]["blocked"], -x[1]["count"], x[0][1])):
+        all_keys = {k for s in info["scalars"] for k in s}
+        discriminators = {}
+        for k in sorted(all_keys):
+            vals = sorted({json.dumps(s[k], ensure_ascii=False) if k in s else "<missing>" for s in info["scalars"]})
+            if len(vals) > 1:
+                discriminators[k] = vals[:6]
+        out.append({
+            "method": method,
+            "url": url,
+            "count": info["count"],
+            "phases": info["phases"],
+            "actions": sorted(info["actions"]),
+            "statuses": sorted(info["statuses"]),
+            "blocked": info["blocked"],
+            "discriminators": discriminators,
+            "request_keys": sorted(info["req_keys"])[:20],
+            "response_keys": sorted(info["resp_keys"])[:20],
+        })
+    return out
+
+
+def write_probe_summary(
+    platform: str,
+    *,
+    out_path: str | Path,
+    round_name: str,
+    identity: dict[str, Any] | None = None,
+    stages: dict[str, list[dict[str, Any]]] | None = None,
+    trace_path: str | Path | None = None,
+    read_endpoints: list[dict[str, Any]] | None = None,
+    notes: list[str] | None = None,
+) -> Path:
+    """将 Round 1 / Round 2 探针结果合并写入精简结构化 probe_summary_<platform>.json。"""
+    dest = Path(out_path)
+    existing: dict[str, Any] = {}
+    if dest.is_file():
+        try:
+            loaded = json.loads(dest.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing = loaded
+        except ValueError:
+            existing = {}
+
+    rounds = list(existing.get("rounds_completed") or [])
+    if round_name not in rounds:
+        rounds.append(round_name)
+    merged_stages = dict(existing.get("stages") or {})
+    for name, frames in (stages or {}).items():
+        merged_stages[name] = _compact_inventory(frames)
+    merged_notes = list(existing.get("notes") or [])
+    for note in notes or []:
+        if note not in merged_notes:
+            merged_notes.append(note)
+
+    summary = {
+        "platform": platform,
+        "rounds_completed": rounds,
+        "max_rounds": 2,
+        "identity": identity if identity is not None else existing.get("identity", {}),
+        "read_endpoints": read_endpoints if read_endpoints is not None else existing.get("read_endpoints", []),
+        "write_endpoints": _compact_trace_endpoints(Path(trace_path) if trace_path else None)
+        or existing.get("write_endpoints", []),
+        "stages": merged_stages,
+        "notes": merged_notes,
+    }
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    return dest
