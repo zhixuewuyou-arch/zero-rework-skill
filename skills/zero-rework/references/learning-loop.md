@@ -6,7 +6,7 @@ AI 在新对话中会遗忘上次排障踩过的坑，但持久化的结构化�
 
 | 层级 | 存储位置 | 编号格式 | 适用内容 | 维护方式 |
 | --- | --- | --- | --- | --- |
-| **第 1 层：全局共性库** | `$HOME/.gemini/config/zero-rework-data/lessons/` | `G001`, `G002`… | 跨项目通用的框架/语言 API 陷阱、浏览器与 HTTP/CORS 机制、富文本/文件上传/弹窗遮挡共性规律、幂等守卫与单测替身准则 | 本机所有项目与 Antigravity / Codex 共享；可运行 `sync-lessons.ps1` 同步回 `zero-rework-skill` 仓库做 Git 备份 |
+| **第 1 层：全局共性库** | `$HOME/.gemini/config/zero-rework-data/lessons/` | `G001`, `G002`… | 跨项目通用的框架/语言 API 陷阱、浏览器与 HTTP/CORS 机制、富文本/文件上传/弹窗遮挡共性规律、幂等守卫与单测替身准则 | 本机所有项目与 Antigravity / Codex 共享；可运行 `sync_lessons.py` 同步回 `zero-rework-skill` 仓库做 Git 备份 |
 | **第 2 层：项目局部库** | `$HOME/.gemini/config/zero-rework-data/projects/<项目名>/lessons/`（按需创建） | `P001`, `P002`… | 强绑定特定外部站点类名、私有接口地址、特定平台怪癖或当前项目内部业务规则 | 按当前工作区目录名自动匹配加载，绝不泄漏到其他项目，也不在业务仓库内留任何配置文件 |
 
 - 任何业务项目无需创建 `.agents/` 或配置文件；只有向该项目写入私有经验时，`lessons.py add --layer project` 才会在 `$HOME/.gemini/config/zero-rework-data/projects/<项目名>/lessons/` 下按需建目录。
@@ -45,6 +45,8 @@ AI 在新对话中会遗忘上次排障踩过的坑，但持久化的结构化�
 - `test-double`：单元测试 Fake / Mock / Stub 签名对齐与真实抓包夹具规范
 - `error-handling`：异常捕获粒度、禁止静默吞错与可观测诊断日志
 - `e2e-verification`：真实业务主入口受保护干跑与交付前门禁纪律
+- `windows-cli`：Windows 命令行（`cmd /c` / PowerShell / 钩子路径）及隔离沙盒桌面交互规律
+- `python-runtime`：Python 运行时环境、虚拟环境依赖边界与跨平台时区/编码陷阱
 
 ## 五、五级防线加固阶梯
 

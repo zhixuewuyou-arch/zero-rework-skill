@@ -32,7 +32,9 @@
       "samesite",
       "登录态",
       "会话凭据",
-      "扫码登录"
+      "扫码登录",
+      "账号入口",
+      "profile"
     ],
     "rich-editor": [
       "富文本",
@@ -68,7 +70,11 @@
       "动态销毁",
       "页面跳转",
       "重定向",
-      "竞态"
+      "竞态",
+      "跳转",
+      "navigation",
+      "race",
+      "response.body"
     ],
     "idempotency-guard": [
       "回执",
@@ -79,7 +85,11 @@
       "自动保存",
       "autosave",
       "route",
-      "重复提交"
+      "重复提交",
+      "receipt",
+      "write_forwarded",
+      "结果未确认",
+      "列表回查"
     ],
     "test-double": [
       "mock",
@@ -103,6 +113,26 @@
       "请测试",
       "真实入口",
       "端到端验证"
+    ],
+    "windows-cli": [
+      "windows",
+      "cmd /c",
+      "powershell",
+      "hooks.json",
+      "沙盒桌面",
+      "exebox",
+      "desktop",
+      "桌面"
+    ],
+    "python-runtime": [
+      "python",
+      "venv",
+      "zoneinfo",
+      "tzdata",
+      "时区",
+      "timezone",
+      "asia/shanghai",
+      "虚拟环境"
     ]
   },
   "rework_patterns": [

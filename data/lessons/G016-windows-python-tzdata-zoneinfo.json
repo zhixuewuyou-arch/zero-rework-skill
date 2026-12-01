@@ -1,0 +1,48 @@
+{
+  "id": "G016",
+  "title": "Windows Python 缺少 tzdata 时禁用 ZoneInfo 解析本地时区",
+  "status": "active",
+  "severity": "warn",
+  "scope": {
+    "tags": [
+      "python-runtime",
+      "windows-cli",
+      "error-handling"
+    ],
+    "areas": [],
+    "paths": []
+  },
+  "keywords": [
+    "ZoneInfo",
+    "tzdata",
+    "Asia/Shanghai",
+    "timedelta",
+    "Windows"
+  ],
+  "symptom": "解析定时或本地时区时间字符串时回退到错误默认值，外层 except Exception 将 ZoneInfoNotFoundError 静默吞掉",
+  "root_cause": "Windows Python venv 默认不附带 tzdata 包，zoneinfo.ZoneInfo('Asia/Shanghai') 运行时抛出 ModuleNotFoundError/ZoneInfoNotFoundError",
+  "rule": "解析北京时间或固定偏移时区时间字符串必须使用 timezone(timedelta(hours=8))，禁止在无 tzdata 依赖的桌面虚拟环境中直接调用 ZoneInfo('Asia/Shanghai')",
+  "detect": [
+    {
+      "pattern": "ZoneInfo\\([\"']Asia/Shanghai[\"']\\)",
+      "paths": [
+        "**/*.py"
+      ],
+      "severity": "warn",
+      "message": "Windows 虚拟环境默认不含 tzdata，固定东八区请改用 timezone(timedelta(hours=8))，确已安装 tzdata 请注明 lesson-ok: G016。"
+    }
+  ],
+  "enforcement": {
+    "level": "check",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-12-01",
+    "commit": "",
+    "cost_minutes": 10
+  },
+  "occurrences": [
+    "2026-12-01"
+  ],
+  "last_verified": "2026-12-01"
+}

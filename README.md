@@ -1,84 +1,98 @@
-# zero-rework 跨项目零返工工程技能
+# zero-rework
 
-面向前端、后端、桌面端、浏览器自动化及第三方接口对接的通用工程技能，同时兼容 **Windows / macOS / Linux** 与 **Antigravity / OpenAI Codex**，通过「先探针取证 → 两振熔断止损 → 真实主入口受保护干跑 + 双层自动记忆库」避免反复返工，且**零污染任何业务仓库**。
-
----
-
-## 一、给 AI 智能体的一键安装指令（不用敲命令，直接复制发给 AI）
-
-在另一台电脑（Windows / macOS / Linux）打开 **Antigravity** 或 **OpenAI Codex**，直接复制下面这段话发给 AI，即可全自动完成克隆、双端安装、钩子增量合并与自检：
-
-```text
-请帮我把跨项目工程技能仓库 https://github.com/zhixuewuyou-arch/zero-rework-skill.git 安装到本机全局环境（如果本机还没有就克隆到常用工具目录，例如 Windows 放到 D:\Skills\zero-rework-skill，macOS/Linux 放到 ~/Skills/zero-rework-skill；如果已有该目录请先 git pull 更新到最新）。然后用本机 Python 3 运行仓库根目录的 install.py 完成 Antigravity 与 Codex 双端技能安装、hooks.json 增量合并（严禁覆盖已有其他钩子）以及全局经验库增量初始化，最后运行仓库自带自检确认全部通过，并向我汇报安装路径、钩子生效状态与当前经验条数。
-```
-
-## 二、给 AI 的一键同步经验指令（把新攒的全局经验推上云端）
-
-平时排障新沉淀的全局共性经验（`G###`）会自动保存在本机全局目录。想备份到 Git 仓库同步给其他电脑时，直接对 AI 说下面这句话即可（项目私有 `P###` 经验不会被同步，安全隔离）：
-
-```text
-请运行本地 zero-rework-skill 仓库里的 sync_lessons.py，把本机新沉淀或更新的全局共性经验（仅 G### 与全局 _config.json，绝不同步 projects 下的私有项目经验）同步回仓库的 data/lessons/ 目录，运行一次 lessons.py audit 确认 0 错误后，帮我 git commit 并推送到 origin/main，最后汇报本次新增或更新了哪些经验条目。
-```
+给编程 AI 配的「防返工规程 + 外置错题本」：让 AI 干活前先查清再动手、踩过的坑自动记住不再重犯，而且不往业务项目里塞任何垃圾文件。
 
 ---
 
-## 三、架构特点与目录结构
+## 1. 这个插件是什么？
 
-- **独立外置、业务仓库零残留**：技能本体与双层经验库全部外置在本机全局目录，不在任何业务项目里创建 `.agents/` 或配置脚本。
-- **全局 + 项目双层经验库**：
-  - **全局共性库（`G###`）**：`~/.gemini/config/zero-rework-data/lessons/`，按技术栈与工程领域标签精准召回，纯后端项目绝不被灌入前端 DOM 规则。
-  - **项目私有库（`P###`）**：`~/.gemini/config/zero-rework-data/projects/<项目名>/lessons/`，按当前工作区目录名自动匹配加载，跨项目零串味。
-- **Antigravity & OpenAI Codex 双端生命周期钩子**：
-  - **事前自动召回**：Antigravity `PreInvocation` / Codex `UserPromptSubmit` 按提示词与新改文件路径自动注入匹配经验，同回合绝不翻页刷屏。
-  - **排障收尾复盘**：仅在发生过返工或排障修复且修改了源码却未归档时，于回合结束前温和提醒一次分级沉淀；日常顺利对话静默返回 `{}` 零打扰。
+它是一套给 AI 编程助手用的**工程技能包（Skill）**，由两部分组成：
 
-```text
-zero-rework-skill/
-├── install.py                    # 跨平台纯 Python 幂等一键安装脚本（Windows / macOS / Linux）
-├── sync_lessons.py               # 跨平台纯 Python 全局共性经验回写同步脚本
-├── install.ps1                   # Windows PowerShell 快捷封装（内部调用 install.py）
-├── sync-lessons.ps1              # Windows PowerShell 快捷封装（内部调用 sync_lessons.py）
-├── skills/zero-rework/           # 通用技能本体（安装到 Antigravity 与 Codex 全局目录）
-│   ├── SKILL.md                  # 零返工主规程（中文菜单描述 + 完整工作流）
-│   ├── references/               # 探测清单、G3 受保护干跑指南、双层经验闭环说明
-│   └── scripts/                  # lessons.py、lesson_hooks.py、probe_kit.py、summarize_trace.py
-├── data/lessons/                 # 跨项目全局共性经验基线（G001–G013 与全局 _config.json）
-└── tests/                        # 独立回归测试套件（覆盖双端钩子、跨项目隔离、安装与同步）
-```
+1. **一套防返工规程**：规定 AI 遇到外部网页、接口或反复修不好的 Bug 时，必须先取证、限轮止损、真实自测再交差。
+2. **一个外置双层错题本**：统一存在本机全局目录 `~/.gemini/config/zero-rework-data/`，分为：
+   - **全局共性经验（`G###`）**：跨项目通用的坑（如浏览器自动化、接口跨域、测试替身陷阱），所有项目都能复用。
+   - **项目私有经验（`P###`）**：绑定某个具体业务项目或特定网站的坑，只在这个项目里生效，不会串味到别的项目。
 
 ---
 
-## 四、手动命令行方式（备选）
+## 2. 用在哪里？
 
-### 跨平台安装（Windows / macOS / Linux 通用）
+- **AI 工具**：同时支持 **Antigravity** 和 **OpenAI Codex**（一次安装，双端共用同一份经验库）。
+- **操作系统**：Windows / macOS / Linux 通用。
+- **适用场景**：前端、后端、桌面端都能用，尤其适合**浏览器自动化、外部网页操作、第三方接口对接**这类最容易来回试错的场景；纯项目内部的小改会自动走轻量流程，不添麻烦。
 
-```bash
-git clone https://github.com/zhixuewuyou-arch/zero-rework-skill.git ~/Skills/zero-rework-skill
-python3 ~/Skills/zero-rework-skill/install.py
-```
+---
 
-Windows PowerShell 也支持直接运行：
+## 3. 作用是什么？
 
-```powershell
-git clone https://github.com/zhixuewuyou-arch/zero-rework-skill.git D:\Skills\zero-rework-skill
-python D:\Skills\zero-rework-skill\install.py
-# 或使用快捷封装：powershell -ExecutionPolicy Bypass -File D:\Skills\zero-rework-skill\install.ps1
-```
+1. **干活前自动翻错题本**：每次开始干活或改动代码时，自动调出相关的历史经验，避免重踩老坑。
+2. **先探清楚再写代码（最多 2 轮止损）**：对接外部网页或接口时，先跑只读探针看清真实结构和接口，单平台最多探 2 轮就止损开写，不让 AI 无限瞎试。
+3. **改两次还不行就立刻停手（两振熔断）**：同一问题连续失败 2 次，强制先用真实失败数据定位边界，不准继续盲目打补丁。
+4. **交活前自己先安全干跑，完事自动记坑**：支持走真实主入口并在最后一跳拦截外发请求的「受保护干跑」，既能真验证又不污染真实账号和线上数据；排障结束后自动提醒把坑分层记进错题本。
 
-### 日常用法与常用查询
+---
 
-- **Antigravity**：在任意项目对话框输入 `/zero-rework`（或直接描述开发/排障任务），钩子会自动事前召回、排障收尾自动提醒归档。
-- **OpenAI Codex**：打开任意项目正常对话或调用 `zero-rework`，`UserPromptSubmit` 与 `Stop` 钩子自动共享同一份本机经验库。
-- **手动查询与自检**：
-  ```bash
-  python ~/.gemini/config/skills/zero-rework/scripts/lessons.py list
-  python ~/.gemini/config/skills/zero-rework/scripts/lessons.py recall --text "Playwright 弹窗遮挡"
-  python ~/.gemini/config/skills/zero-rework/scripts/lessons.py audit
-  python ~/.gemini/config/skills/zero-rework/scripts/lessons.py scan --fail-on error
-  ```
+## 4. 怎么用？
 
-### 运行本仓库测试
+现在是 AI 智能体时代，不需要背命令、也不用写长篇提示词，**直接一句话发给 Codex 或 Antigravity 就行**：
 
-```bash
-python -m pytest -q tests
-```
+- **安装或更新**（二选一）：
+  - 从 GitHub 安装：
+    > 请帮我安装 skill：`https://github.com/zhixuewuyou-arch/zero-rework-skill.git`
+  - 从本地目录安装：
+    > 请帮我安装 skill：`D:\Skills\zero-rework-skill`
+- **日常使用**：
+  - 安装好之后，**新开或重启一次对话**就会自动生效。
+  - 平时正常提需求、修 Bug 就行，后台钩子会自动帮你翻错题本并在排障收尾时提醒沉淀。
+  - 需要明确让 AI 严格走全套规程时，在对话框里选上或输入 `zero-rework`（例如 `/zero-rework`）。
+- **把新攒的通用经验同步到 Git（换电脑用）**：
+  > 请帮我把 zero-rework 新攒的全局经验同步并推到 Git
+- **检查是不是最新 / 排查钩子状态**：
+  > 请帮我查一下 zero-rework 当前状态和版本
+- **不想用了，干净卸载（保留错题本数据）**：
+  > 请帮我卸载 zero-rework skill
+
+---
+
+## 5. 解决了什么问题？
+
+1. **不再拿用户当测试员**：拦住 AI 靠猜测写选择器/接口字段、没跑通就甩给用户“已修好请测试”的毛病。
+2. **解决 AI 换对话就失忆、老坑反复踩**：经验外置保存在本机并自动按项目隔离，既能长期积累，又保持业务代码仓库零残留。
+3. **杜绝假测试糊弄与上下文爆炸**：强制单元测试替身对齐真实函数签名；探针限制两轮且只落盘精简摘要，不往对话里硬塞整页 HTML 或超长日志。
+
+---
+
+## 6. 现在存在什么问题？
+
+1. **AI 工具覆盖有限**：目前只自动适配了 Antigravity 和 OpenAI Codex，其他工具（如 Claude Code、Cursor 等）暂未内置自动安装与钩子配置。
+2. **强依赖本机 Python 3**：安装脚本、生命周期钩子和经验管理 CLI 都基于 Python 3；如果电脑没装 Python 3，或之后移动/卸载了 Python 路径，钩子会失效。
+3. **召回与提醒靠规则匹配**：目前根据关键词、标签和改动文件路径打分，不是语义检索，偶尔可能漏召回，或在普通改代码时因为提到“修复/报错”触发一次收尾提醒（执行一次 `noop` 即可跳过）。
+4. **多台电脑不会自动云同步**：新沉淀的全局经验（`G###`）默认只保存在本机，需要你让 AI 跑一次同步并推送到 Git；项目私有经验（`P###`）出于隔离考虑不会随仓库同步。
+5. **流程执行仍依赖 AI 配合**：钩子能做到提醒、注入历史经验和基础正则扫描，但无法 100% 强制 AI 严格遵守每一条工程纪律。
+6. **真机干跑受限于登录态与环境**：遇到缺少有效登录态、图形验证码，或沙盒桌面弹窗不可见时，无法自动完成真实干跑，只能先人工登录或在交付时标为未验证项。
+
+---
+
+## 7. 注意事项
+
+1. **安装或更新后，务必新开或重启对话**：这样新的钩子和技能说明才会真正加载。
+2. **注意经验分层与隐私**：全局经验（`G###`）可能会被同步到 Git，严禁写入账号密码、私密接口或公司业务细节；绑定特定项目的坑一律放到项目私有层（`P###`）。
+3. **可以放心重复安装/更新**：`install.py` 是增量且幂等的，不会覆盖本机已攒的经验，也不会清掉 `hooks.json` 里你原本的其他钩子。
+4. **临时探针别留在业务仓库里**：探测脚本和抓包日志放到仓库外的临时目录，保持业务项目干净。
+5. **记得清理测试残留**：在测试账号上跑完草稿或干跑验证后，留意交付说明里列出的残留草稿/素材并按需清理。
+6. **项目私有经验按目录名匹配**：如果你重命名了业务项目文件夹，需要把 `~/.gemini/config/zero-rework-data/projects/<旧目录名>` 一起改名，才会继续自动加载之前的私有经验。
+
+---
+
+## 附：脚本入口（给 AI 执行或手动排查用）
+
+当用户只发来“请帮我安装 skill + 地址”或需要同步/自检时，AI 可直接按下面入口执行：
+
+| 用途 | 命令 | 说明 |
+| --- | --- | --- |
+| 安装 / 更新 | `python install.py` | 安装到 Antigravity 与 Codex 全局目录、增量初始化 `G###` 与合并 `_config.json`、合并双方 `hooks.json` 并运行 `audit` |
+| 检查状态 | `python install.py --status` | 一键核对双端版本号、文件同步一致性、Python 路径与未同步的本机新经验 |
+| 卸载 | `python install.py --uninstall` | 清理双端技能与钩子，同时安全保留本机经验库数据 |
+| 同步全局经验回仓库 | `python sync_lessons.py` | 仅把本机 `G###` 与全局 `_config.json` 同步到 `data/lessons/`（绝不同步 `projects/*` 私有经验） |
+| 经验查询 / 自检 | `python ~/.gemini/config/skills/zero-rework/scripts/lessons.py list\|recall\|audit\|scan` | 查看经验、按任务召回、健康度巡检、静态正则扫描 |
+| 运行本仓库测试 | `python -m pytest -q tests` | 运行技能与双端钩子的回归测试 |

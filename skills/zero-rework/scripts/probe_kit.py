@@ -158,12 +158,18 @@ class NetworkRecorder:
         if not self._wanted(request):
             return
         row = self._row(request)
+        resp_error = ""
         try:
-            text = await response.text() if len(await response.body()) <= 256_000 else ""
-        except Exception:
+            raw = await response.body()
+            text = raw.decode("utf-8", errors="replace") if len(raw) <= 256_000 else ""
+        except Exception as exc:  # 记录响应体读取失败原因（如页面跳转销毁缓存），禁止静默吞错。
             text = ""
+            resp_error = type(exc).__name__
         keys, scalars = _shape(_parse_body(text))
-        self._write({**row, "status": response.status, "response_keys": keys, "response_scalars": scalars})
+        payload = {**row, "status": response.status, "response_keys": keys, "response_scalars": scalars}
+        if resp_error:
+            payload["response_error"] = resp_error
+        self._write(payload)
 
     def _on_failed(self, request: Any) -> None:
         failure = str(getattr(request, "failure", None) or "")

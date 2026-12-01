@@ -278,7 +278,12 @@ def similar(workspace: Path, title: str, keywords: list[str]) -> list[tuple[floa
 
 
 def _next_id(folder: Path, prefix: str) -> str:
-    numbers = [int(p.name[1:4]) for p in folder.glob(f"{prefix}[0-9][0-9][0-9]*.json")]
+    numbers: list[int] = []
+    pat = re.compile(rf"^{re.escape(prefix)}(\d+)")
+    for p in folder.glob(f"{prefix}[0-9]*.json"):
+        m = pat.match(p.name)
+        if m:
+            numbers.append(int(m.group(1)))
     return f"{prefix}{(max(numbers) + 1) if numbers else 1:03d}"
 
 
@@ -356,6 +361,7 @@ def cmd_hit(args: argparse.Namespace, workspace: Path) -> int:
 def audit(workspace: Path) -> tuple[list[str], list[str]]:
     """合并校验全局 G### 与当前项目 P### 档案结构、正则、可召回性及项目内单测引用。"""
     errors, advice, seen, today = [], [], set(), dt.date.today()
+    known_global_tags = set(_merge_aliases(_read_json(global_lessons_dir() / "_config.json")))
     for lesson in load_lessons(workspace, include_inactive=True):
         name, layer = lesson["_file"].name, lesson.get("_layer", "global")
         prefix = "G" if layer == "global" else "P"
@@ -383,18 +389,32 @@ def audit(workspace: Path) -> tuple[list[str], list[str]]:
                     errors.append(f"{name}: 项目内关联防线文件不存在：{ref}")
                 elif "::" in ref and ref.split("::")[1] not in ref_path.read_text(encoding="utf-8", errors="replace"):
                     errors.append(f"{name}: 在 {ref.split('::')[0]} 中未找到测试函数：{ref.split('::')[1]}")
+        elif layer == "global" and lesson["enforcement"].get("refs"):
+            advice.append(
+                f"CLEAN {lesson['id']}: 全局经验不应绑定具体业务项目路径 refs={lesson['enforcement']['refs']}"
+            )
         if lesson["status"] != "active":
             continue
         if not _lesson_tags(lesson) and not scope.get("paths") and not lesson.get("keywords"):
             advice.append(f"TAG {lesson['id']}: 未设置 tags/paths/keywords，无法被自动召回")
+        elif layer == "global" and known_global_tags:
+            unknown = sorted(_lesson_tags(lesson) - known_global_tags)
+            if unknown:
+                advice.append(
+                    f"TAG {lesson['id']}: 标签 {unknown} 未在全局 _config.json 的 tag_aliases 中注册，可能影响召回"
+                )
         level = lesson["enforcement"]["level"]
         if len(lesson["occurrences"]) >= 2 and level in ("note", "checklist"):
             advice.append(f"PROMOTE {lesson['id']}: 已发生 {len(lesson['occurrences'])} 次，仍停留在 '{level}'")
         if level == "check" and not lesson.get("detect"):
             advice.append(f"FIX {lesson['id']}: 防线等级为 'check'，但未配置 detect 正则")
-        age = (today - dt.date.fromisoformat(lesson["last_verified"])).days
-        if age > STALE_DAYS:
-            advice.append(f"REVERIFY {lesson['id']}: 距上次核验已 {age} 天")
+        try:
+            age = (today - dt.date.fromisoformat(str(lesson["last_verified"]))).days
+        except (ValueError, TypeError):
+            errors.append(f"{name}: last_verified 日期格式非法 ({lesson.get('last_verified')!r})")
+        else:
+            if age > STALE_DAYS:
+                advice.append(f"REVERIFY {lesson['id']}: 距上次核验已 {age} 天")
     return errors, advice
 
 
@@ -466,7 +486,8 @@ def main(argv: list[str] | None = None) -> int:
         fn = hook_payload if args.cmd == "hook" else stop_hook_payload
         try:
             payload = fn(sys.stdin.read(), client=args.client)
-        except Exception:  # 任何异常静默返回 {}，绝不影响正常对话。
+        except Exception as exc:  # 记录诊断日志后静默返回 {}，绝不影响正常对话。
+            lesson_hooks.log_hook_error(args.cmd, exc)
             payload = {}
         print(json.dumps(payload, ensure_ascii=False))
         return 0

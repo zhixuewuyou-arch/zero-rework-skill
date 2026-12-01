@@ -370,3 +370,358 @@ def test_guarded_dry_run_template_assets_intercept_and_assertions(tmp_path):
     asyncio.run(_run())
 
 
+def test_audit_invalid_date_unknown_global_tag_and_global_refs(tmp_path, monkeypatch):
+    """校验 audit 可识别非法日期、未注册全局标签与全局经验误绑定单项目 refs。"""
+    lessons, data_root = _load_lessons(tmp_path, monkeypatch, seed_global=True)
+    bad_g = data_root / "lessons" / "G099-bad-audit.json"
+    bad_g.write_text(
+        json.dumps({
+            "id": "G099",
+            "title": "测试非法全局经验",
+            "status": "active",
+            "severity": "warn",
+            "scope": {"tags": ["unregistered-tag"], "areas": [], "paths": []},
+            "keywords": ["audit"],
+            "symptom": "症状",
+            "root_cause": "根因",
+            "rule": "规则",
+            "detect": [],
+            "enforcement": {"level": "note", "refs": ["services/core/tests/fake.py"]},
+            "occurrences": ["2026-12-01"],
+            "last_verified": "not-a-date",
+        }, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    errors, advice = lessons.audit(REPO_ROOT)
+    assert any("last_verified 日期格式非法" in err for err in errors)
+    assert any("unregistered-tag" in adv for adv in advice)
+    assert any("CLEAN G099" in adv for adv in advice)
+
+
+def test_noop_stale_state_pruning_and_hook_error_logging(tmp_path, monkeypatch, capsys):
+    """校验 noop 清除同工作区收尾提醒、过期会话状态清理与钩子异常诊断日志。"""
+    import os
+
+    lessons, _ = _load_lessons(tmp_path, monkeypatch)
+    ws = tmp_path / "noop_proj"
+    src = ws / "app.py"
+    ws.mkdir()
+
+    assert lessons.hook_payload(json.dumps({
+        "conversationId": "conv-noop",
+        "workspacePaths": [str(ws)],
+        "lastUserInput": "修复登录超时报错",
+    }, ensure_ascii=False)) == {}
+    src.write_text("print('fixed')\n", encoding="utf-8")
+
+    # 执行 noop 后，即使代码有改动，Stop 钩子也不再打扰。
+    assert lessons.main(["noop", "--workspace", str(ws), "--reason", "常规修复"]) == 0
+    assert lessons.stop_hook_payload(json.dumps({
+        "conversationId": "conv-noop",
+        "workspacePaths": [str(ws)],
+        "terminationReason": "NO_TOOL_CALL",
+        "fullyIdle": True,
+    })) == {}
+
+    # 制造一个 20 天前的旧状态文件，下一次钩子触发应自动清理。
+    stale_file = lessons.lesson_hooks.state_dir() / "very_old_session.json"
+    stale_file.write_text("{}", encoding="utf-8")
+    old_ts = stale_file.stat().st_mtime - 20 * 86400
+    os.utime(stale_file, (old_ts, old_ts))
+    lessons.hook_payload(json.dumps({"conversationId": "conv-fresh", "workspacePaths": [str(ws)], "lastUserInput": "hi"}))
+    assert not stale_file.exists()
+
+    # 模拟 hook_payload 内部异常，验证返回 {} 且 last_error.log 有诊断记录。
+    capsys.readouterr()
+    monkeypatch.setattr(lessons, "hook_payload", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("boom-test")))
+    monkeypatch.setattr(lessons.sys, "stdin", type("S", (), {"read": staticmethod(lambda: "{}")})())
+    assert lessons.main(["hook"]) == 0
+    assert capsys.readouterr().out.strip() == "{}"
+    err_log = lessons.lesson_hooks.state_dir() / "last_error.log"
+    assert err_log.is_file() and "RuntimeError: boom-test" in err_log.read_text(encoding="utf-8")
+
+
+def test_probe_kit_network_recorder_and_write_probe_summary(tmp_path):
+    """校验 NetworkRecorder 拦截/脱敏/记录响应读取错误，以及 write_probe_summary 合并落盘。"""
+    import asyncio
+    import types
+
+    spec = importlib.util.spec_from_file_location("zr_probe_kit", SCRIPTS_DIR / "probe_kit.py")
+    pk = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pk)
+
+    class _FakePage:
+        def __init__(self):
+            self.listeners = {}
+            self.routes = []
+            self.frames = []
+
+        def on(self, event: str, cb):
+            self.listeners.setdefault(event, []).append(cb)
+
+        async def route(self, pattern: str, cb):
+            self.routes.append((pattern, cb))
+
+    class _FakeRoute:
+        def __init__(self, url: str, method: str, post_data: str):
+            self.request = types.SimpleNamespace(url=url, method=method, post_data=post_data)
+            self.aborted = None
+            self.fell_back = False
+
+        async def abort(self, code: str = "failed"):
+            self.aborted = code
+
+        async def fallback(self):
+            self.fell_back = True
+
+    class _OkResp:
+        def __init__(self, url: str, method: str, post_data: str, status: int, body_bytes: bytes):
+            self.request = types.SimpleNamespace(url=url, method=method, post_data=post_data)
+            self.status = status
+            self._body = body_bytes
+
+        async def body(self) -> bytes:
+            return self._body
+
+    class _BrokenResp:
+        def __init__(self, url: str):
+            self.request = types.SimpleNamespace(url=url, method="POST", post_data='{"a":1}')
+            self.status = 200
+
+        async def body(self) -> bytes:
+            raise RuntimeError("Target page, context or browser has been closed")
+
+    async def _run():
+        page = _FakePage()
+        trace = tmp_path / "trace.jsonl"
+        rec = pk.NetworkRecorder(page, trace, block_patterns=[r'"action":"publish"'])
+        await rec.attach()
+
+        rec.set_phase("fill", action="autosave")
+        autosave_route = _FakeRoute("https://api.example.com/save", "POST", '{"action":"draft","token":"secret-xyz"}')
+        await page.routes[0][1](autosave_route)
+        assert autosave_route.fell_back is True
+        await page.listeners["response"][0](
+            _OkResp("https://api.example.com/save", "POST", '{"action":"draft","token":"secret-xyz"}', 200, b'{"code":0,"id":"d1"}')
+        )
+
+        rec.set_phase("pre_submit", action="publish_now")
+        pub_route = _FakeRoute("https://api.example.com/save", "POST", '{"action":"publish"}')
+        await page.routes[0][1](pub_route)
+        assert pub_route.aborted == "blockedbyclient"
+
+        await page.listeners["response"][0](_BrokenResp("https://api.example.com/redirected"))
+
+        rows = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines() if line.strip()]
+        assert len(rows) == 3
+        assert "token" not in rows[0]["request_scalars"]
+        assert rows[1]["blocked"] is True
+        assert rows[2]["response_error"] == "RuntimeError"
+
+        summary = pk.write_probe_summary(
+            "demo",
+            out_path=tmp_path / "probe_summary_demo.json",
+            round_name="round2",
+            identity={"host": "api.example.com"},
+            stages={"open": [{"frame": 0, "fileInputs": [{"i": 0, "visible": False}], "editables": [], "dialogs": [], "controls": []}]},
+            trace_path=trace,
+            notes=["ok"],
+        )
+        data = json.loads(summary.read_text(encoding="utf-8"))
+        assert data["rounds_completed"] == ["round2"]
+        assert data["write_endpoints"][0]["discriminators"]["action"] == ['"draft"', '"publish"']
+
+    asyncio.run(_run())
+
+
+def test_two_round_probe_template_round1_awaits_pending_tasks_and_logs_errors(tmp_path):
+    """校验 two_round_probe_template.run_round1 会等待异步 response 任务并记录读取异常。"""
+    import asyncio
+    import types
+
+    spec = importlib.util.spec_from_file_location("zr_two_round", SCRIPTS_DIR / "two_round_probe_template.py")
+    tr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tr)
+
+    class _FakeFrame:
+        url = "https://example.com/editor"
+
+        async def evaluate(self, _js: str, stage: str):
+            return {"stage": stage, "url": self.url, "fileInputs": [], "editables": [], "dialogs": [], "controls": [], "iframes": []}
+
+    class _FakeResp:
+        def __init__(self, url: str, broken: bool):
+            self.url = url
+            self.status = 200
+            self.request = types.SimpleNamespace(resource_type="xhr", method="GET")
+            self._broken = broken
+
+        async def text(self) -> str:
+            await asyncio.sleep(0.01)
+            if self._broken:
+                raise RuntimeError("cache evicted")
+            return '{"items":[],"total":0}'
+
+    class _FakePage:
+        def __init__(self):
+            self.url = "https://example.com/editor"
+            self.frames = [_FakeFrame()]
+            self.listeners = {}
+
+        def on(self, event: str, cb):
+            self.listeners.setdefault(event, []).append(cb)
+
+        def remove_listener(self, event: str, cb):
+            if cb in self.listeners.get(event, []):
+                self.listeners[event].remove(cb)
+
+        async def goto(self, url: str, *, wait_until: str, timeout: int):
+            self.url = url
+            for cb in list(self.listeners.get("response", [])):
+                cb(_FakeResp("https://example.com/api/works", broken=False))
+                cb(_FakeResp("https://example.com/api/broken", broken=True))
+
+        async def wait_for_timeout(self, _ms: int):
+            await asyncio.sleep(0)
+
+    async def _run():
+        page = _FakePage()
+        summary_file = await tr.run_round1(
+            page,
+            editor_url="https://example.com/editor",
+            list_urls=[],
+            out_dir=tmp_path,
+            platform="demo",
+        )
+        data = json.loads(summary_file.read_text(encoding="utf-8"))
+        assert page.listeners.get("response", []) == []
+        assert any(ep["url"] == "https://example.com/api/works" and ep["top_keys"] == ["items", "total"] for ep in data["read_endpoints"])
+        assert any("read_response_error:https://example.com/api/broken:RuntimeError" in n for n in data["notes"])
+
+    asyncio.run(_run())
+
+
+def test_guarded_dry_run_unroutes_fallback_and_binary_post_data(tmp_path):
+    """校验干跑模板退出时自动 unroute、透传优先走 fallback、且二进制 post_data 不崩溃。"""
+    import asyncio
+    import sys
+
+    spec = importlib.util.spec_from_file_location("zr_guarded_dry_run_2", SCRIPTS_DIR / "guarded_dry_run_template.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["zr_guarded_dry_run_2"] = mod
+    spec.loader.exec_module(mod)
+
+    class _BinaryReq:
+        url = "https://api.example.com/upload"
+        method = "POST"
+
+        @property
+        def post_data(self) -> str:
+            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid")
+
+    class _RouteWithFallback:
+        def __init__(self, req):
+            self.request = req
+            self.fell_back = False
+            self.fulfilled = None
+
+        async def fallback(self):
+            self.fell_back = True
+
+        async def fulfill(self, *, status: int, content_type: str, body: str):
+            self.fulfilled = (status, content_type, json.loads(body))
+
+    class _Ctx:
+        def __init__(self):
+            self.active = []
+            self.unrouted = []
+
+        async def route(self, pattern: str, handler):
+            self.active.append((pattern, handler))
+
+        async def unroute(self, pattern: str, handler):
+            self.unrouted.append((pattern, handler))
+            self.active = [(p, h) for p, h in self.active if (p, h) != (pattern, handler)]
+
+    async def _run():
+        ctx = _Ctx()
+
+        async def _entry():
+            _, handler = ctx.active[-1]
+            # 1) 非最终提交走 fallback
+            r1 = _RouteWithFallback(_BinaryReq())
+            await handler(r1)
+            assert r1.fell_back is True
+            # 2) 最终提交为二进制载荷时安全记录为 <binary>
+            r2 = _RouteWithFallback(_BinaryReq())
+            r2.request.url = "https://api.example.com/publish"
+            await handler(r2)
+            assert r2.fulfilled is not None
+            return {"outcome": "SUBMITTED", "reference": "ok-1", "blocked": False}
+
+        report = await mod.run_guarded_dry_run(
+            ctx,
+            run_entry=_entry,
+            guard_pattern="**/api/**",
+            is_final_submit=lambda req: req.url.endswith("/publish"),
+            mock_response_body={"code": 0},
+            expected_outcome="SUBMITTED",
+            require_intercept=True,
+        )
+        assert report.intercepted_writes[0]["post_data_preview"] == "<binary>"
+        assert ctx.active == [] and len(ctx.unrouted) == 1
+
+    asyncio.run(_run())
+
+
+def test_install_status_uninstall_config_merge_and_sync_conflict(tmp_path):
+    """校验 install.py 配置深度合并/--status/--uninstall 与 sync_lessons.py 同编号冲突检测。"""
+    spec_i = importlib.util.spec_from_file_location("zr_installer_2", REPO_ROOT / "install.py")
+    installer = importlib.util.module_from_spec(spec_i)
+    spec_i.loader.exec_module(installer)
+
+    spec_s = importlib.util.spec_from_file_location("zr_syncer_2", REPO_ROOT / "sync_lessons.py")
+    syncer = importlib.util.module_from_spec(spec_s)
+    spec_s.loader.exec_module(syncer)
+
+    fake_home = tmp_path / "home"
+    (fake_home / ".codex").mkdir(parents=True)
+    # 预置旧版 _config.json 与自定义保留标签
+    cfg_path = fake_home / ".gemini" / "config" / "zero-rework-data" / "lessons" / "_config.json"
+    cfg_path.parent.mkdir(parents=True)
+    cfg_path.write_text(json.dumps({
+        "tag_aliases": {"custom-tag": ["my-alias"], "playwright": ["custom-pw"]},
+        "rework_patterns": ["custom-rework"],
+        "max_inject": 9,
+    }, ensure_ascii=False), encoding="utf-8")
+
+    installer.install(home=fake_home, run_audit=False)
+    merged_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    assert "windows-cli" in merged_cfg["tag_aliases"]
+    assert "custom-tag" in merged_cfg["tag_aliases"]
+    assert "custom-pw" in merged_cfg["tag_aliases"]["playwright"]
+    assert merged_cfg["max_inject"] == 9  # 保留本机已有标量覆盖
+
+    st = installer.check_status(home=fake_home)
+    assert st["agy_synced"] is True and st["codex_synced"] is True
+    assert st["agy_hook_ok"] is True and st["codex_hook_ok"] is True
+
+    # 校验同编号不同文件名冲突：默认抛 SystemExit，--force 允许替换
+    dst_mirror = tmp_path / "mirror"
+    dst_mirror.mkdir()
+    (dst_mirror / "G099-old-name.json").write_text('{"id":"G099"}\n', encoding="utf-8")
+    (cfg_path.parent / "G099-new-name.json").write_text('{"id":"G099"}\n', encoding="utf-8")
+    with pytest.raises(SystemExit):
+        syncer.sync_lessons(home=fake_home, dst_data=dst_mirror, force=False, run_audit=False)
+    syncer.sync_lessons(home=fake_home, dst_data=dst_mirror, force=True, run_audit=False)
+    assert not (dst_mirror / "G099-old-name.json").exists()
+    assert (dst_mirror / "G099-new-name.json").is_file()
+
+    # 卸载后技能与钩子清除，但本机经验数据保留
+    installer.uninstall(home=fake_home)
+    assert not (fake_home / ".gemini" / "config" / "skills" / "zero-rework").exists()
+    assert not (fake_home / ".agents" / "skills" / "zero-rework").exists()
+    assert cfg_path.is_file()
+
+
+

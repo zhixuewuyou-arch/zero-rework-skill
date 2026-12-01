@@ -6,10 +6,8 @@
   "scope": {
     "tags": [
       "playwright",
-      "patchright",
-      "receipt",
-      "navigation",
-      "race"
+      "idempotency-guard",
+      "state-lifecycle"
     ],
     "areas": [],
     "paths": []

@@ -45,6 +45,7 @@ async def run_round1(page: Any, *, editor_url: str, list_urls: list[str], out_di
     read_endpoints: list[dict[str, Any]] = []
     seen_reads: set[tuple[str, str]] = set()
     notes: list[str] = []
+    pending_tasks: set[asyncio.Task[Any]] = set()
 
     async def on_response(resp: Any) -> None:
         if resp.request.resource_type not in {"xhr", "fetch"}:
@@ -57,7 +58,8 @@ async def run_round1(page: Any, *, editor_url: str, list_urls: list[str], out_di
         try:
             body = await resp.text()
             parsed = json.loads(body) if body.strip().startswith("{") else {}
-        except Exception:
+        except Exception as exc:  # 记录读取失败，避免静默吞错。
+            notes.append(f"read_response_error:{key[1]}:{type(exc).__name__}")
             parsed = {}
         read_endpoints.append({
             "method": key[0],
@@ -66,7 +68,12 @@ async def run_round1(page: Any, *, editor_url: str, list_urls: list[str], out_di
             "top_keys": sorted(parsed)[:10] if isinstance(parsed, dict) else [],
         })
 
-    page.on("response", lambda r: asyncio.create_task(on_response(r)))
+    def _listener(resp: Any) -> None:
+        task = asyncio.create_task(on_response(resp))
+        pending_tasks.add(task)
+        task.add_done_callback(pending_tasks.discard)
+
+    page.on("response", _listener)
     try:
         logged_in = await ensure_login_serial(page, editor_url)
         identity = {
@@ -80,6 +87,10 @@ async def run_round1(page: Any, *, editor_url: str, list_urls: list[str], out_di
             await page.wait_for_timeout(2500)
             notes.append(f"list_{idx}_final:{page.url}")
     finally:
+        if hasattr(page, "remove_listener"):
+            page.remove_listener("response", _listener)
+        if pending_tasks:
+            await asyncio.gather(*list(pending_tasks), return_exceptions=True)
         summary_path = write_probe_summary(
             platform,
             out_path=out_dir / f"probe_summary_{platform}.json",
@@ -144,20 +155,26 @@ async def _main() -> int:
     parser.add_argument("--list-urls", default="", help="Round 1 附带采集的只读列表页 URL，逗号分隔")
     parser.add_argument("--block", default=r"/publish,/submit,/add/v3", help="Round 2 写请求拦截正则，逗号分隔")
     parser.add_argument("--out", type=Path, default=Path("."), help="摘要与抓包输出目录（必须在业务仓库外）")
+    parser.add_argument("--channel", default="", help="可选浏览器通道（如 chrome / msedge，留空用默认 Chromium）")
     parser.add_argument("--headed", action="store_true", help="仅在单平台串行人工扫码时启用有头模式")
     args = parser.parse_args()
 
-    from patchright.async_api import async_playwright
+    try:
+        from patchright.async_api import async_playwright
+    except ImportError:
+        from playwright.async_api import async_playwright
+
+    launch_kwargs: dict[str, Any] = {
+        "headless": not args.headed,
+        "viewport": {"width": 1440, "height": 960},
+        "args": ["--no-first-run"],
+    }
+    if args.channel.strip():
+        launch_kwargs["channel"] = args.channel.strip()
 
     args.out.mkdir(parents=True, exist_ok=True)
     async with async_playwright() as pw:
-        ctx = await pw.chromium.launch_persistent_context(
-            str(args.profile),
-            channel="chrome",
-            headless=not args.headed,
-            viewport={"width": 1440, "height": 960},
-            args=["--no-first-run"],
-        )
+        ctx = await pw.chromium.launch_persistent_context(str(args.profile), **launch_kwargs)
         try:
             page = ctx.pages[0] if ctx.pages else await ctx.new_page()
             if args.round == 1:

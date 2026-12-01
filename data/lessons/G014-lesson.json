@@ -6,11 +6,8 @@
   "scope": {
     "tags": [
       "playwright",
-      "patchright",
-      "desktop",
-      "auth",
-      "probe",
-      "ux"
+      "auth-cookie",
+      "windows-cli"
     ],
     "areas": [],
     "paths": []

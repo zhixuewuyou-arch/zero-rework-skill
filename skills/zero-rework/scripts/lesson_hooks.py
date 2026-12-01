@@ -107,6 +107,34 @@ def state_path(conversation: str) -> Path:
     return state_dir() / f"{safe}.json"
 
 
+def prune_stale_states(max_age_days: int = 14) -> int:
+    """清理临时状态目录中超过指定天数的过期会话 JSON 文件（绝不影响主流程）。"""
+    cutoff = dt.datetime.now().timestamp() - max_age_days * 86400
+    removed = 0
+    for sfile in state_dir().glob("*.json"):
+        try:
+            if sfile.stat().st_mtime < cutoff:
+                sfile.unlink(missing_ok=True)
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def log_hook_error(cmd: str, exc: BaseException) -> None:
+    """将钩子未捕获异常追加记录到临时诊断日志，方便排查而不影响对话。"""
+    try:
+        log_file = state_dir() / "last_error.log"
+        if log_file.is_file() and log_file.stat().st_size > 65_536:
+            log_file.write_text("", encoding="utf-8")
+        stamp = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        line = f"[{stamp}] cmd={cmd} {type(exc).__name__}: {exc}\n"
+        with log_file.open("a", encoding="utf-8") as fh:
+            fh.write(line)
+    except OSError:
+        return
+
+
 def is_production_code(rel: str) -> bool:
     """跨项目判断相对路径是否属于业务或适配源码（排除测试、文档与配置目录）。"""
     norm = rel.replace("\\", "/").lstrip("/")
@@ -216,6 +244,7 @@ def pre_invocation_payload(
 ) -> dict[str, Any]:
     """前置召回钩子：兼容 Antigravity（PreInvocation）与 OpenAI Codex（UserPromptSubmit）。"""
     event = json.loads(stdin_text) if stdin_text.strip() else {}
+    prune_stale_states()
     target_client = _detect_client(event, client)
     workspace = _event_workspace(event, resolve_ws)
     config, ldirs = config_fn(workspace), lesson_dirs_fn(workspace)
@@ -298,6 +327,7 @@ def stop_payload(
 ) -> dict[str, Any]:
     """回合结束钩子：兼容 Antigravity（continue）与 OpenAI Codex（block），仅排障改代码未归档时提醒一次。"""
     event = json.loads(stdin_text) if stdin_text.strip() else {}
+    prune_stale_states()
     target_client = _detect_client(event, client)
     if target_client == "codex":
         if event.get("stop_hook_active", False):
@@ -352,6 +382,7 @@ def mark_noop(
     cur_code = code_sigs(workspace, changed)
     cur_lessons = lesson_sigs(lesson_dirs_fn(workspace))
     target_ws = os.path.normcase(str(workspace.resolve()))
+    prune_stale_states()
     updated = 0
     for sfile in state_dir().glob("*.json"):
         try:

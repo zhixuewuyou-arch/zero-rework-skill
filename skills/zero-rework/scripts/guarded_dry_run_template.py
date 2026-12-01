@@ -71,6 +71,50 @@ def create_realistic_media_assets(output_dir: str | Path) -> DryRunAssets:
     return DryRunAssets(body_image=body_img, cover_image=cover_img)
 
 
+async def _install_last_hop_guard_with_handler(
+    context: Any,
+    *,
+    url_pattern: str,
+    is_final_submit: Callable[[Any], bool],
+    mock_response_body: dict[str, Any] | str,
+    status: int = 200,
+    content_type: str = "application/json",
+) -> tuple[list[dict[str, Any]], Callable[[Any], Awaitable[None]]]:
+    """在主入口启动前注册 context 级最后一跳写拦截器并返回 (captured, handler)。"""
+    captured: list[dict[str, Any]] = []
+    serialized_body = (
+        mock_response_body
+        if isinstance(mock_response_body, str)
+        else json.dumps(mock_response_body, ensure_ascii=False)
+    )
+
+    async def _guard_handler(route: Any) -> None:
+        request = route.request
+        if is_final_submit(request):
+            try:
+                post_data = getattr(request, "post_data", "") or ""
+            except Exception:  # 二进制上传体无法按 UTF-8 解码时保留占位符。
+                post_data = "<binary>"
+            captured.append({
+                "url": str(getattr(request, "url", "")),
+                "method": str(getattr(request, "method", "")),
+                "post_data_preview": post_data[:300],
+            })
+            await route.fulfill(
+                status=status,
+                content_type=content_type,
+                body=serialized_body,
+            )
+            return
+        if hasattr(route, "fallback"):
+            await route.fallback()
+        else:
+            await route.continue_()
+
+    await context.route(url_pattern, _guard_handler)
+    return captured, _guard_handler
+
+
 async def install_last_hop_guard(
     context: Any,
     *,
@@ -85,31 +129,14 @@ async def install_last_hop_guard(
     Playwright/Patchright 中后注册的 route 先执行；业务守卫放行调用 ``route.fallback()`` 后，
     最终会落入本拦截器，从而在不篡改业务守卫判定的前提下 100% 阻断真实外发。
     """
-    captured: list[dict[str, Any]] = []
-    serialized_body = (
-        mock_response_body
-        if isinstance(mock_response_body, str)
-        else json.dumps(mock_response_body, ensure_ascii=False)
+    captured, _ = await _install_last_hop_guard_with_handler(
+        context,
+        url_pattern=url_pattern,
+        is_final_submit=is_final_submit,
+        mock_response_body=mock_response_body,
+        status=status,
+        content_type=content_type,
     )
-
-    async def _guard_handler(route: Any) -> None:
-        request = route.request
-        if is_final_submit(request):
-            post_data = getattr(request, "post_data", "") or ""
-            captured.append({
-                "url": str(getattr(request, "url", "")),
-                "method": str(getattr(request, "method", "")),
-                "post_data_preview": post_data[:300],
-            })
-            await route.fulfill(
-                status=status,
-                content_type=content_type,
-                body=serialized_body,
-            )
-            return
-        await route.continue_()
-
-    await context.route(url_pattern, _guard_handler)
     return captured
 
 
@@ -151,10 +178,11 @@ async def run_guarded_dry_run(
     （以及可选 ``stages`` / ``extra``）的字典。
     """
     captured: list[dict[str, Any]] = []
+    handler: Callable[[Any], Awaitable[None]] | None = None
     if require_intercept:
         if not guard_pattern or is_final_submit is None or mock_response_body is None:
             raise ValueError("G3 受保护干跑必须提供 guard_pattern、is_final_submit 与 mock_response_body")
-        captured = await install_last_hop_guard(
+        captured, handler = await _install_last_hop_guard_with_handler(
             context,
             url_pattern=guard_pattern,
             is_final_submit=is_final_submit,
@@ -162,7 +190,11 @@ async def run_guarded_dry_run(
             status=status,
         )
 
-    raw_result = await run_entry()
+    try:
+        raw_result = await run_entry()
+    finally:
+        if handler is not None and guard_pattern and hasattr(context, "unroute"):
+            await context.unroute(guard_pattern, handler)
     report = DryRunReport(
         mode=mode,
         outcome=str(raw_result.get("outcome") or ""),
