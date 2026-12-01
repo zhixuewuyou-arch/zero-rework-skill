@@ -724,4 +724,38 @@ def test_install_status_uninstall_config_merge_and_sync_conflict(tmp_path):
     assert cfg_path.is_file()
 
 
+def test_corrupted_zero_byte_state_recovery_and_atomic_write(tmp_path, monkeypatch):
+    """校验 0 字节/损坏状态文件自动自愈、带 BOM 输入兼容及原子写不留临时文件。"""
+    lessons, _ = _load_lessons(tmp_path, monkeypatch)
+    ws = tmp_path / "recover_proj"
+    ws.mkdir()
+
+    # 1. 预置 0 字节会话状态文件，验证 hook_payload（带 UTF-8 BOM）自动自愈并正常召回
+    sfile1 = lessons.lesson_hooks.state_path("conv-zero-byte")
+    sfile1.write_text("", encoding="utf-8")
+    out1 = lessons.hook_payload("\ufeff" + json.dumps({
+        "conversationId": "conv-zero-byte",
+        "workspacePaths": [str(ws)],
+        "lastUserInput": "Windows Python ZoneInfo Asia/Shanghai 时区报错",
+    }, ensure_ascii=False))
+    assert "injectSteps" in out1
+    assert "G016" in out1["injectSteps"][0]["systemMessage"]["systemMessage"]
+    rebuilt = json.loads(sfile1.read_text(encoding="utf-8"))
+    assert "G016" in rebuilt["shown"]
+
+    # 2. 预置损坏 JSON 会话状态文件，验证 stop_hook_payload（带 UTF-8 BOM）不崩溃且写回合法 JSON
+    sfile2 = lessons.lesson_hooks.state_path("conv-broken-json")
+    sfile2.write_text("{broken", encoding="utf-8")
+    out2 = lessons.stop_hook_payload("\ufeff" + json.dumps({
+        "conversationId": "conv-broken-json",
+        "workspacePaths": [str(ws)],
+        "terminationReason": "NO_TOOL_CALL",
+        "fullyIdle": True,
+    }))
+    assert out2 == {}
+    assert isinstance(json.loads(sfile2.read_text(encoding="utf-8")), dict)
+    assert list(lessons.lesson_hooks.state_dir().glob("*.tmp")) == []
+
+
+
 

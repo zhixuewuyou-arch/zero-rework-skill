@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -108,17 +109,56 @@ def state_path(conversation: str) -> Path:
 
 
 def prune_stale_states(max_age_days: int = 14) -> int:
-    """清理临时状态目录中超过指定天数的过期会话 JSON 文件（绝不影响主流程）。"""
-    cutoff = dt.datetime.now().timestamp() - max_age_days * 86400
+    """清理临时状态目录中超过指定天数的过期会话 JSON 及超过 1 小时的残留 .tmp 文件（绝不影响主流程）。"""
+    now = dt.datetime.now().timestamp()
+    cutoff = now - max_age_days * 86400
+    tmp_cutoff = now - 3600
     removed = 0
-    for sfile in state_dir().glob("*.json"):
+    folder = state_dir()
+    for sfile in folder.glob("*.json"):
         try:
             if sfile.stat().st_mtime < cutoff:
                 sfile.unlink(missing_ok=True)
                 removed += 1
         except OSError:
             continue
+    for tfile in folder.glob("*.tmp"):
+        try:
+            if tfile.stat().st_mtime < tmp_cutoff:
+                tfile.unlink(missing_ok=True)
+        except OSError:
+            continue
     return removed
+
+
+def _read_state(sfile: Path) -> dict[str, Any] | None:
+    """读取会话状态 JSON；遇到 0 字节或损坏内容安全返回 None 触发自愈重建。"""
+    if not sfile.is_file():
+        return None
+    try:
+        raw = sfile.read_text(encoding="utf-8-sig", errors="replace").strip()
+        if not raw:
+            return None
+        loaded = json.loads(raw)
+        return loaded if isinstance(loaded, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _write_state(sfile: Path, state: dict[str, Any]) -> None:
+    """原子写入会话状态文件（先写同目录临时文件再 os.replace），防止并发或编码异常留下 0 字节损坏文件。"""
+    sfile.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(state, ensure_ascii=False).encode("utf-8", errors="replace")
+    tmp = sfile.parent / f".{sfile.name}.{os.getpid()}.{time.time_ns()}.tmp"
+    try:
+        tmp.write_bytes(payload)
+        os.replace(tmp, sfile)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def log_hook_error(cmd: str, exc: BaseException) -> None:
@@ -243,14 +283,15 @@ def pre_invocation_payload(
     brief_fn: Callable[[dict[str, Any]], str],
 ) -> dict[str, Any]:
     """前置召回钩子：兼容 Antigravity（PreInvocation）与 OpenAI Codex（UserPromptSubmit）。"""
-    event = json.loads(stdin_text) if stdin_text.strip() else {}
+    cleaned_stdin = stdin_text.lstrip("\ufeff").strip()
+    event = json.loads(cleaned_stdin) if cleaned_stdin else {}
     prune_stale_states()
     target_client = _detect_client(event, client)
     workspace = _event_workspace(event, resolve_ws)
     config, ldirs = config_fn(workspace), lesson_dirs_fn(workspace)
     text = _event_text(event)
     sfile = state_path(_event_conv_id(event, workspace))
-    state = json.loads(sfile.read_text(encoding="utf-8")) if sfile.is_file() else None
+    state = _read_state(sfile)
     now = dt.datetime.now().timestamp()
     # 文件扫描节流：首次必跑，之后同一会话至少间隔 15 秒才重新扫描。
     ran_scan = state is None or now - float(state.get("scan_ts", 0)) >= 15
@@ -306,7 +347,7 @@ def pre_invocation_payload(
             f"新规律运行 `python \"{script_path}\" add --layer global|project --workspace \"{workspace}\" ...`。"
         )
         state["last_rework_input"] = text
-    sfile.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    _write_state(sfile, state)
     if not parts:
         return {}
     joined = "\n".join(parts)
@@ -326,7 +367,8 @@ def stop_payload(
     list_files_fn: Callable[[Path, bool], list[str]],
 ) -> dict[str, Any]:
     """回合结束钩子：兼容 Antigravity（continue）与 OpenAI Codex（block），仅排障改代码未归档时提醒一次。"""
-    event = json.loads(stdin_text) if stdin_text.strip() else {}
+    cleaned_stdin = stdin_text.lstrip("\ufeff").strip()
+    event = json.loads(cleaned_stdin) if cleaned_stdin else {}
     prune_stale_states()
     target_client = _detect_client(event, client)
     if target_client == "codex":
@@ -345,7 +387,7 @@ def stop_payload(
     ldirs, config = lesson_dirs_fn(workspace), config_fn(workspace)
     text = _event_text(event)
     sfile = state_path(_event_conv_id(event, workspace))
-    state = json.loads(sfile.read_text(encoding="utf-8")) if sfile.is_file() else _init_state(workspace, set(), ldirs)
+    state = _read_state(sfile) or _init_state(workspace, set(), ldirs)
     if _matches_any(text, [*config.get("rework_patterns", []), *config.get("troubleshoot_patterns", [])]):
         state["had_troubleshoot"] = True
     cur_code = code_sigs(workspace, set(list_files_fn(workspace, True)))
@@ -355,7 +397,7 @@ def stop_payload(
     lessons_touched = cur_lessons != state.get("closed_lesson_sigs", {})
     state["closed_code_sigs"] = cur_code
     state["closed_lesson_sigs"] = cur_lessons
-    sfile.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    _write_state(sfile, state)
     if not state.get("had_troubleshoot") or not edited or lessons_touched:
         return {}
     preview = ", ".join(edited[:4]) + (" ..." if len(edited) > 4 else "")
@@ -385,15 +427,14 @@ def mark_noop(
     prune_stale_states()
     updated = 0
     for sfile in state_dir().glob("*.json"):
-        try:
-            state = json.loads(sfile.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        state = _read_state(sfile)
+        if state is None:
             continue
         if state.get("workspace") and os.path.normcase(str(state["workspace"])) != target_ws:
             continue
         state["closed_code_sigs"] = cur_code
         state["closed_lesson_sigs"] = cur_lessons
         state["last_noop"] = reason
-        sfile.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        _write_state(sfile, state)
         updated += 1
     return updated

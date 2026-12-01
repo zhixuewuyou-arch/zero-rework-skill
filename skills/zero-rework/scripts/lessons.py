@@ -481,6 +481,8 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     args = _build_parser().parse_args(argv)
     if args.cmd in ("hook", "stop-hook"):
         fn = hook_payload if args.cmd == "hook" else stop_hook_payload
