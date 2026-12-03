@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 PRE_PHASES = {"open", "fill", "upload", "auto_save"}
 DRAFT_MARKERS = {"save_draft", "draft"}
 PUBLISH_MARKERS = {"submit", "pre_submit", "publish", "publish_now", "schedule_on_platform"}
+_SECRET_KEY = re.compile(r"token|cookie|sign|secret|password|passwd|auth|ticket|session|nonce", re.I)
 
 
 def _norm_url(raw: str) -> str:
@@ -22,16 +24,35 @@ def _norm_url(raw: str) -> str:
     return f"{parts.scheme}://{parts.netloc}{parts.path}"
 
 
-def _json_dict(text: Any) -> dict[str, Any]:
+def _payload_dict(text: Any) -> dict[str, Any]:
     if isinstance(text, dict):
         return text
-    if isinstance(text, str) and text.strip().startswith("{"):
+    if not isinstance(text, str):
+        return {}
+    stripped = text.strip()
+    if not stripped:
+        return {}
+    if stripped.startswith("{"):
         try:
-            parsed = json.loads(text)
+            parsed = json.loads(stripped)
             return parsed if isinstance(parsed, dict) else {}
         except ValueError:
             return {}
+    if "=" in stripped and not stripped.startswith("--") and len(stripped) <= 256_000:
+        parsed = parse_qs(stripped, keep_blank_values=True)
+        if parsed:
+            return {k: (v[0] if len(v) == 1 else v) for k, v in parsed.items()}
     return {}
+
+
+def _extract_scalars(body: dict[str, Any]) -> dict[str, Any]:
+    scalars: dict[str, Any] = {}
+    for k, v in body.items():
+        if _SECRET_KEY.search(str(k)):
+            continue
+        if isinstance(v, (bool, int, float)) or (isinstance(v, str) and len(v) <= 60):
+            scalars[str(k)] = v
+    return scalars
 
 
 def _load_events(path: Path) -> list[dict[str, Any]]:
@@ -40,13 +61,13 @@ def _load_events(path: Path) -> list[dict[str, Any]]:
     if path.suffix.lower() == ".har":
         for item in json.loads(raw).get("log", {}).get("entries", []):
             req, resp = item.get("request", {}), item.get("response", {})
-            body = _json_dict((req.get("postData") or {}).get("text"))
+            body = _payload_dict((req.get("postData") or {}).get("text"))
             events.append({
                 "phase": item.get("_phase", "har"), "action": item.get("_action", ""),
                 "method": str(req.get("method", "GET")).upper(), "url": str(req.get("url", "")),
                 "status": resp.get("status"), "blocked": False,
-                "keys": sorted(body), "scalars": {k: v for k, v in body.items() if isinstance(v, (str, int, bool))},
-                "resp_keys": sorted(_json_dict((resp.get("content") or {}).get("text"))),
+                "keys": sorted(body), "scalars": _extract_scalars(body),
+                "resp_keys": sorted(_payload_dict((resp.get("content") or {}).get("text"))),
             })
         return events
     for line_no, line in enumerate(raw.splitlines(), 1):
@@ -59,12 +80,13 @@ def _load_events(path: Path) -> list[dict[str, Any]]:
             continue
         if not isinstance(row, dict):
             continue
+        raw_body = _payload_dict(row.get("body"))
         events.append({
             "phase": str(row.get("phase") or "unspecified"), "action": str(row.get("action") or ""),
             "method": str(row.get("method") or "GET").upper(), "url": str(row.get("url") or ""),
             "status": row.get("status"), "blocked": bool(row.get("blocked")),
-            "keys": list(row.get("request_keys") or sorted(_json_dict(row.get("body")))),
-            "scalars": dict(row.get("request_scalars") or {}),
+            "keys": list(row.get("request_keys") or sorted(raw_body)),
+            "scalars": dict(row.get("request_scalars") or _extract_scalars(raw_body)),
             "resp_keys": list(row.get("response_keys") or []),
         })
     return events

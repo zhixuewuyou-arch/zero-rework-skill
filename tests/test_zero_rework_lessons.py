@@ -423,12 +423,17 @@ def test_noop_stale_state_pruning_and_hook_error_logging(tmp_path, monkeypatch, 
         "fullyIdle": True,
     })) == {}
 
-    # 制造一个 20 天前的旧状态文件，下一次钩子触发应自动清理。
+    # 制造一个 20 天前的旧状态文件：24h 节流窗口内跳过目录遍历，超过 24h 后触发清理。
     stale_file = lessons.lesson_hooks.state_dir() / "very_old_session.json"
     stale_file.write_text("{}", encoding="utf-8")
     old_ts = stale_file.stat().st_mtime - 20 * 86400
     os.utime(stale_file, (old_ts, old_ts))
-    lessons.hook_payload(json.dumps({"conversationId": "conv-fresh", "workspacePaths": [str(ws)], "lastUserInput": "hi"}))
+    lessons.hook_payload(json.dumps({"conversationId": "conv-fresh-1", "workspacePaths": [str(ws)], "lastUserInput": "hi"}))
+    assert stale_file.exists()
+    marker = lessons.lesson_hooks.state_dir() / ".last_prune"
+    assert marker.is_file()
+    os.utime(marker, (marker.stat().st_mtime - 25 * 3600, marker.stat().st_mtime - 25 * 3600))
+    lessons.hook_payload(json.dumps({"conversationId": "conv-fresh-2", "workspacePaths": [str(ws)], "lastUserInput": "hi"}))
     assert not stale_file.exists()
 
     # 模拟 hook_payload 内部异常，验证返回 {} 且 last_error.log 有诊断记录。
@@ -755,6 +760,160 @@ def test_corrupted_zero_byte_state_recovery_and_atomic_write(tmp_path, monkeypat
     assert out2 == {}
     assert isinstance(json.loads(sfile2.read_text(encoding="utf-8")), dict)
     assert list(lessons.lesson_hooks.state_dir().glob("*.tmp")) == []
+
+
+def test_hook_multi_session_isolation_and_scoped_noop(tmp_path, monkeypatch):
+    """校验跨会话回合基线隔离与 noop --conversation 仅作用于目标会话。"""
+    lessons, _ = _load_lessons(tmp_path, monkeypatch)
+    ws = tmp_path / "multi_sess"
+    (ws / "a.py").parent.mkdir(parents=True, exist_ok=True)
+    file_a = ws / "a.py"
+    file_b = ws / "b.py"
+    file_a.write_text("a = 1\n", encoding="utf-8")
+    file_b.write_text("b = 1\n", encoding="utf-8")
+
+    # 1. 会话 A 先改了 a.py，随后会话 B 开启排障新回合：基线隔离使 B 未改代码时 Stop 静默 {}。
+    assert lessons.hook_payload(json.dumps({
+        "conversationId": "conv-a", "workspacePaths": [str(ws)], "lastUserInput": "修复文件 A 的按钮报错",
+    }, ensure_ascii=False)) == {}
+    file_a.write_text("a = 2\n", encoding="utf-8")
+
+    assert lessons.hook_payload(json.dumps({
+        "conversationId": "conv-b", "workspacePaths": [str(ws)], "lastUserInput": "修复文件 B 的超时报错",
+    }, ensure_ascii=False)) == {}
+    assert lessons.stop_hook_payload(json.dumps({
+        "conversationId": "conv-b", "workspacePaths": [str(ws)],
+        "terminationReason": "NO_TOOL_CALL", "fullyIdle": True,
+    })) == {}
+
+    # 2. 会话 B 改了 b.py 后：如果只对 conv-a 执行 noop --conversation，conv-b 仍应在 Stop 时触发一次收尾提醒。
+    file_b.write_text("b = 2\n", encoding="utf-8")
+    assert lessons.main(["noop", "--workspace", str(ws), "--conversation", "conv-a", "--reason", "仅销账 A"]) == 0
+    stop_b1 = lessons.stop_hook_payload(json.dumps({
+        "conversationId": "conv-b", "workspacePaths": [str(ws)],
+        "terminationReason": "NO_TOOL_CALL", "fullyIdle": True,
+    }))
+    assert stop_b1.get("decision") == "continue" and "b.py" in stop_b1.get("reason", "")
+    # 同一改动第二次 Stop 保持静默；新改代码后对 conv-b 执行 noop --conversation 可销账。
+    assert lessons.stop_hook_payload(json.dumps({
+        "conversationId": "conv-b", "workspacePaths": [str(ws)],
+        "terminationReason": "NO_TOOL_CALL", "fullyIdle": True,
+    })) == {}
+    file_b.write_text("b = 3\n", encoding="utf-8")
+    assert lessons.main(["noop", "--workspace", str(ws), "--conversation", "conv-b", "--reason", "常规修复"]) == 0
+    assert lessons.stop_hook_payload(json.dumps({
+        "conversationId": "conv-b", "workspacePaths": [str(ws)],
+        "terminationReason": "NO_TOOL_CALL", "fullyIdle": True,
+    })) == {}
+
+
+def test_recall_word_boundary_self_indexed_tag_path_subtokens_and_specificity(tmp_path, monkeypatch):
+    """校验英文词边界防误召回、未注册标签自建索引、路径子分词与高辨识度关键词加权。"""
+    lessons, data_root = _load_lessons(tmp_path, monkeypatch, seed_global=False)
+    global_dir = data_root / "lessons"
+    (global_dir / "_config.json").write_text(
+        json.dumps({"tag_aliases": {"playwright": ["playwright"]}}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    def _write_g(gid: str, title: str, *, tags: list[str], keywords: list[str], rule: str) -> None:
+        (global_dir / f"{gid}-lesson.json").write_text(json.dumps({
+            "id": gid, "title": title, "status": "active", "severity": "warn",
+            "scope": {"tags": tags, "areas": [], "paths": []},
+            "keywords": keywords, "symptom": title, "root_cause": title, "rule": rule,
+            "detect": [], "enforcement": {"level": "note", "refs": []},
+            "occurrences": ["2026-12-01"], "last_verified": "2026-12-01",
+        }, ensure_ascii=False), encoding="utf-8")
+
+    # 1. 短关键词 "go" 与 "goroutine" 仅在词边界命中（score>=2 才召回）：
+    #    "google logo good goroutine" 仅命中 goroutine 得 1 分 (<2) 不召回；"go goroutine hang" 命中 2 个得 2 分召回。
+    _write_g("G001", "Go 协程必须加 context 超时", tags=[], keywords=["go", "goroutine"], rule="传入 ctx")
+    # 2. 未在 _config.json 注册的自定义 tag（"unlisted_stack" + "custom_tag"），借助自建索引在文本/路径中召回。
+    _write_g("G002", "自定义堆栈标签自索引", tags=["unlisted_stack", "custom_tag"], keywords=[], rule="自建索引命中")
+    # 3. 路径子分词：playwright/click_helper.py 切出 playwright 与 click_helper（含 click/helper）
+    _write_g("G003", "Playwright 通用交互防坑", tags=["playwright"], keywords=["超时"], rule="泛化规则")
+    # 4. 高辨识度错误码 / snake_case 标识符（+3 权重），同等命中下排序应高于泛化关键词（+1）。
+    _write_g("G004", "Playwright TIMEOUT_ERR_422 处理", tags=["playwright"], keywords=["TIMEOUT_ERR_422"], rule="精确错误码规则")
+
+    ws = tmp_path / "recall_proj"
+    ws.mkdir()
+
+    assert [i["id"] for i in lessons.recall(workspace=ws, text="google logo looks good goroutine")] == []
+    assert [i["id"] for i in lessons.recall(workspace=ws, text="go goroutine hang")] == ["G001"]
+    assert [i["id"] for i in lessons.recall(workspace=ws, text="排查 unlisted_stack 问题")] == ["G002"]
+    assert [i["id"] for i in lessons.recall(workspace=ws, paths=["src/playwright/click_helper.py"])] == ["G003", "G004"]
+
+    ranked = lessons.recall(workspace=ws, text="playwright 超时 报错 TIMEOUT_ERR_422")
+    assert [i["id"] for i in ranked[:2]] == ["G004", "G003"]
+
+
+def test_chinese_dedup_ignores_stop_bigrams_and_catches_real_dups(tmp_path, monkeypatch):
+    """校验仅共享高频中文停用二元词的无关经验不误判重复，真实近义重复仍拦住。"""
+    lessons, _ = _load_lessons(tmp_path, monkeypatch, seed_global=False)
+    ws = tmp_path / "dedup_proj"
+    ws.mkdir()
+
+    assert lessons.main([
+        "add", "--workspace", str(ws), "--layer", "global",
+        "--title", "视频上传超时导致发布失败必须检查草稿列表回写签名",
+        "--rule", "检查草稿列表接口返回值与签名", "--symptom", "提交超时失败", "--root-cause", "未回查草稿列表",
+        "--tags", "playwright", "--keywords", "草稿列表,回写,签名",
+    ]) == 0
+    # 仅复用高频停用二元组（视频/发布/平台/弹窗/上传/超时/点击/失败/处理/页面/状态/接口/必须 等），实际讲全新机制（剪贴板图像压缩）
+    assert lessons.main([
+        "add", "--workspace", str(ws), "--layer", "global",
+        "--title", "视频发布平台弹窗点击上传超时失败需要处理页面剪贴板位图",
+        "--rule", "先压缩内存剪贴板位图后再写入", "--symptom", "剪贴板位图过大卡死", "--root-cause", "未做 PNG/JPEG 体积缩放",
+        "--tags", "playwright", "--keywords", "剪贴板,位图,压缩",
+    ]) == 0
+    # 真正语义重复的条目仍被拦下（返回码 3）
+    assert lessons.main([
+        "add", "--workspace", str(ws), "--layer", "global",
+        "--title", "视频上传超时发布失败必须检查草稿列表回写签名",
+        "--rule", "同上", "--symptom", "同上", "--root-cause", "同上",
+        "--tags", "playwright", "--keywords", "草稿列表,回写,签名",
+    ]) == 3
+
+
+def test_summarize_trace_urlencoded_and_secret_redaction(tmp_path):
+    """校验 summarize_trace.py 可解析 form-urlencoded 请求体区分参数，并过滤敏感凭据字段。"""
+    spec = importlib.util.spec_from_file_location("zr_summarize_form", SCRIPTS_DIR / "summarize_trace.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    har_path = tmp_path / "sample.har"
+    har_path.write_text(json.dumps({
+        "log": {
+            "entries": [
+                {
+                    "_phase": "save_draft",
+                    "_action": "save_draft",
+                    "request": {
+                        "method": "POST",
+                        "url": "https://api.example.com/article/save?v=1",
+                        "postData": {"text": "action=draft&title=hello&token=secret-1&password=pw1"},
+                    },
+                    "response": {"status": 200, "content": {"text": '{"code":0}'}},
+                },
+                {
+                    "_phase": "pre_submit",
+                    "_action": "publish_now",
+                    "request": {
+                        "method": "POST",
+                        "url": "https://api.example.com/article/save?v=2",
+                        "postData": {"text": "action=publish&title=hello&session_id=sess-9"},
+                    },
+                    "response": {"status": 200, "content": {"text": '{"code":0}'}},
+                },
+            ]
+        }
+    }, ensure_ascii=False), encoding="utf-8")
+
+    report = mod.summarize(har_path, {"POST"})
+    assert "同地址多动作冲突" in report
+    assert "action=" in report and '"draft"' in report and '"publish"' in report
+    assert "secret-1" not in report and "pw1" not in report and "sess-9" not in report
+
 
 
 

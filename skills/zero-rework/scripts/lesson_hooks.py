@@ -1,6 +1,7 @@
 """zero-rework 双端生命周期钩子与工作区扫描模块（兼容 Antigravity 与 OpenAI Codex）。"""
 from __future__ import annotations
 
+import bisect
 import datetime as dt
 import json
 import os
@@ -63,35 +64,53 @@ def scan_workspace_files(
     changed_only: bool,
     path_match: Callable[[str, str], bool],
 ) -> list[dict[str, Any]]:
-    """遍历工作区源码文件并执行经验 detect 正则扫描（支持 lesson-ok 行内豁免）。"""
-    candidates = list_workspace_files(workspace, changed_only)
-    findings: list[dict[str, Any]] = []
+    """遍历工作区源码文件并执行经验 detect 正则扫描（每文件最多读盘一次，支持 lesson-ok 行内豁免）。"""
+    compiled: list[tuple[dict[str, Any], dict[str, Any], re.Pattern[str], tuple[str, ...]]] = []
     for lesson in lessons:
         for rule in lesson.get("detect", []):
-            regex = re.compile(rule["pattern"], re.M)
-            for rel in candidates:
-                if not any(path_match(rel, pat) for pat in rule.get("paths", [])):
+            pats = tuple(rule.get("paths", ()))
+            if not pats:
+                continue
+            compiled.append((lesson, rule, re.compile(rule["pattern"], re.M), pats))
+    if not compiled:
+        return []
+    candidates = list_workspace_files(workspace, changed_only)
+    findings: list[dict[str, Any]] = []
+    for rel in candidates:
+        active_rules = [
+            (lesson, rule, regex)
+            for lesson, rule, regex, pats in compiled
+            if any(path_match(rel, pat) for pat in pats)
+        ]
+        if not active_rules:
+            continue
+        path = workspace / rel
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        line_starts: list[int] | None = None
+        lines: list[str] | None = None
+        for lesson, rule, regex in active_rules:
+            for match in regex.finditer(text):
+                if line_starts is None:
+                    line_starts = [0]
+                    line_starts.extend(m.end() for m in re.finditer(r"\n", text))
+                    lines = text.splitlines()
+                line_no = bisect.bisect_right(line_starts, match.start())
+                assert lines is not None
+                window = " ".join(lines[max(0, line_no - 2):line_no + match.group(0).count("\n")])
+                if f"lesson-ok: {lesson['id']}" in window:
                     continue
-                path = workspace / rel
-                if not path.is_file():
-                    continue
-                try:
-                    text = path.read_text(encoding="utf-8", errors="replace")
-                except OSError:
-                    continue
-                lines = text.splitlines()
-                for match in regex.finditer(text):
-                    line_no = text.count("\n", 0, match.start()) + 1
-                    window = " ".join(lines[max(0, line_no - 2):line_no + match.group(0).count("\n")])
-                    if f"lesson-ok: {lesson['id']}" in window:
-                        continue
-                    findings.append({
-                        "id": lesson["id"],
-                        "severity": rule.get("severity", lesson["severity"]),
-                        "file": rel,
-                        "line": line_no,
-                        "message": rule.get("message", lesson["rule"]),
-                    })
+                findings.append({
+                    "id": lesson["id"],
+                    "severity": rule.get("severity", lesson["severity"]),
+                    "file": rel,
+                    "line": line_no,
+                    "message": rule.get("message", lesson["rule"]),
+                })
     return findings
 
 
@@ -108,13 +127,20 @@ def state_path(conversation: str) -> Path:
     return state_dir() / f"{safe}.json"
 
 
-def prune_stale_states(max_age_days: int = 14) -> int:
-    """清理临时状态目录中超过指定天数的过期会话 JSON 及超过 1 小时的残留 .tmp 文件（绝不影响主流程）。"""
+def prune_stale_states(max_age_days: int = 14, *, force: bool = False) -> int:
+    """按天节流清理临时状态目录中超过指定天数的过期会话 JSON 及残留 .tmp 文件。"""
+    folder = state_dir()
     now = dt.datetime.now().timestamp()
+    marker = folder / ".last_prune"
+    if not force:
+        try:
+            if marker.is_file() and now - marker.stat().st_mtime < 86400:
+                return 0
+        except OSError:
+            pass
     cutoff = now - max_age_days * 86400
     tmp_cutoff = now - 3600
     removed = 0
-    folder = state_dir()
     for sfile in folder.glob("*.json"):
         try:
             if sfile.stat().st_mtime < cutoff:
@@ -128,6 +154,10 @@ def prune_stale_states(max_age_days: int = 14) -> int:
                 tfile.unlink(missing_ok=True)
         except OSError:
             continue
+    try:
+        marker.write_text(str(int(now)), encoding="utf-8")
+    except OSError:
+        pass
     return removed
 
 
@@ -292,9 +322,13 @@ def pre_invocation_payload(
     text = _event_text(event)
     sfile = state_path(_event_conv_id(event, workspace))
     state = _read_state(sfile)
+    state_was_none = state is None
     now = dt.datetime.now().timestamp()
-    # 文件扫描节流：首次必跑，之后同一会话至少间隔 15 秒才重新扫描。
-    ran_scan = state is None or now - float(state.get("scan_ts", 0)) >= 15
+    text_changed = bool(text) and text != state.get("recalled_text", "") if state is not None else bool(text)
+    is_continuation = text.strip().lower() in CONTINUATION_REPLIES
+    new_non_cont_turn = state_was_none or (text != state.get("last_seen_input", "") and not is_continuation)
+    # 文件扫描节流：首次与新用户输入必扫，回合内重复触发间隔 15 秒扫描。
+    ran_scan = state_was_none or new_non_cont_turn or text_changed or now - float(state.get("scan_ts", 0)) >= 15
     changed = set(list_files_fn(workspace, True)) if (ran_scan and workspace.is_dir()) else set()
     if state is None:
         state = _init_state(workspace, changed, ldirs)
@@ -303,22 +337,25 @@ def pre_invocation_payload(
 
     rework = _matches_any(text, config.get("rework_patterns", []))
     troubleshoot = rework or _matches_any(text, config.get("troubleshoot_patterns", []))
-    # 收到新一轮非简短承接的用户输入时，按本轮意图刷新排障标记，避免历史轮次粘连。
+    # 收到新一轮非简短承接的用户输入时，重置本回合文件基线，隔离同仓多会话并行改动。
     if text != state.get("last_seen_input", ""):
-        if text.strip().lower() not in CONTINUATION_REPLIES:
+        if not is_continuation:
             state["had_troubleshoot"] = troubleshoot
         elif troubleshoot:
             state["had_troubleshoot"] = True
         state["last_seen_input"] = text
 
-    # 仅在用户输入更新或出现尚未召回过的新改动代码文件时触发召回，避免同一回合反复翻页注入。
-    text_changed = bool(text) and text != state.get("recalled_text", "")
     cur_sigs = code_sigs(workspace, changed) if ran_scan else {}
+    if new_non_cont_turn and ran_scan:
+        state["baseline_sigs"] = cur_sigs
+        state["closed_code_sigs"] = cur_sigs
+        state["recalled_paths"] = []
+
     base_sigs = state.get("baseline_sigs", {})
     recalled_paths = set(state.get("recalled_paths", []))
     fresh_paths = sorted(
         rel for rel, sig in cur_sigs.items() if base_sigs.get(rel) != sig and rel not in recalled_paths
-    ) if ran_scan else []
+    ) if (ran_scan and not new_non_cont_turn) else []
     lessons = recall_fn(
         workspace=workspace,
         text=text if text_changed else "",
@@ -418,20 +455,35 @@ def mark_noop(
     workspace: Path,
     lesson_dirs_fn: Callable[[Path], list[Path]],
     list_files_fn: Callable[[Path, bool], list[str]],
+    conversation: str = "",
 ) -> int:
-    """标记指定工作区的当前代码改动已完成复盘且无需新增经验。"""
+    """标记指定会话或当前工作区最近活跃会话已完成复盘，避免一刀切销账并行会话。"""
     changed = set(list_files_fn(workspace, True)) if workspace.is_dir() else set()
     cur_code = code_sigs(workspace, changed)
     cur_lessons = lesson_sigs(lesson_dirs_fn(workspace))
     target_ws = os.path.normcase(str(workspace.resolve()))
     prune_stale_states()
-    updated = 0
-    for sfile in state_dir().glob("*.json"):
+    candidates: list[tuple[float, Path, dict[str, Any]]] = []
+    files = [state_path(conversation)] if conversation else list(state_dir().glob("*.json"))
+    for sfile in files:
         state = _read_state(sfile)
         if state is None:
             continue
         if state.get("workspace") and os.path.normcase(str(state["workspace"])) != target_ws:
             continue
+        try:
+            mtime = sfile.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        candidates.append((mtime, sfile, state))
+    if not candidates:
+        return 0
+    if not conversation:
+        recent_cutoff = dt.datetime.now().timestamp() - 600
+        recent = [item for item in candidates if item[0] >= recent_cutoff]
+        candidates = recent or [max(candidates, key=lambda item: item[0])]
+    updated = 0
+    for _mtime, sfile, state in candidates:
         state["closed_code_sigs"] = cur_code
         state["closed_lesson_sigs"] = cur_lessons
         state["last_noop"] = reason

@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import fnmatch
+from functools import lru_cache
 import json
 import os
 import re
@@ -168,6 +169,48 @@ def _rel(path: str, workspace: Path) -> str:
     return candidate.as_posix().lstrip("./")
 
 
+_ASCII_WORD_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]*[a-z0-9]$|^[a-z0-9]$")
+_PATH_MENTION_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z0-9_./\\-]+\.(?:py|tsx?|jsx?|css|json|md))(?![A-Za-z0-9_])")
+_ZH_STOP_BIGRAMS = frozenset({
+    "视频", "发布", "平台", "弹窗", "上传", "超时", "点击", "失败", "报错", "异常", "问题",
+    "处理", "提交", "页面", "接口", "脚本", "自动", "无法", "检查", "状态", "功能", "按钮",
+    "输入", "内容", "文件", "导致", "出现", "需要", "不能", "没有", "使用", "进行", "通过",
+})
+
+
+@lru_cache(maxsize=512)
+def _compile_word_re(term: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![a-z0-9_]){re.escape(term)}(?![a-z0-9_])")
+
+
+def _contains_term(text_lower: str, term: str) -> bool:
+    t = (term or "").strip().lower()
+    if not t or not text_lower:
+        return False
+    if _ASCII_WORD_RE.fullmatch(t):
+        return bool(_compile_word_re(t).search(text_lower))
+    return t in text_lower
+
+
+def _keyword_weight(kw: str) -> int:
+    s = (kw or "").strip()
+    if not s:
+        return 0
+    if re.fullmatch(r"[A-Z][A-Z0-9_]{4,}", s):
+        return 3
+    if s.startswith((".", "#", "/")) or any(ch in s for ch in ("[", "::", "(")):
+        return 3
+    if len(s) >= 8 and any(ch in s for ch in ("_", "-", ".")):
+        return 3
+    return 1
+
+
+def _extract_mentioned_paths(text: str) -> list[str]:
+    if not text:
+        return []
+    return list(dict.fromkeys(m.group(1) for m in _PATH_MENTION_RE.finditer(text)))
+
+
 def _lesson_tags(lesson: dict[str, Any]) -> set[str]:
     scope = lesson.get("scope", {})
     raw = [*scope.get("tags", []), *scope.get("platforms", [])]
@@ -176,12 +219,34 @@ def _lesson_tags(lesson: dict[str, Any]) -> set[str]:
 
 def tags_in_text(text: str, aliases: dict[str, list[str]]) -> set[str]:
     lowered = (text or "").lower()
-    return {t for t, ws in aliases.items() if lowered and any(w and w.lower() in lowered for w in (t, *ws))}
+    if not lowered:
+        return set()
+    return {t for t, ws in aliases.items() if any(w and _contains_term(lowered, w) for w in (t, *ws))}
 
 
 def tags_in_paths(paths: list[str], aliases: dict[str, list[str]]) -> set[str]:
-    segs = {part for p in paths for part in p.replace("\\", "/").lower().split("/") if part}
-    return {t for t, ws in aliases.items() if segs & {x.lower() for x in (t, *ws) if re.fullmatch(r"[a-z0-9_.-]+", x, re.I)}}
+    segs: set[str] = set()
+    subtokens: set[str] = set()
+    for p in paths:
+        for part in p.replace("\\", "/").split("/"):
+            if not part:
+                continue
+            segs.add(part.lower())
+            stem = PurePosixPath(part).stem
+            camel = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", stem).lower()
+            for tok in re.split(r"[_.-]+", camel):
+                if len(tok) >= 3:
+                    subtokens.add(tok)
+    matched: set[str] = set()
+    for t, ws in aliases.items():
+        for raw_alias in (t, *ws):
+            if not re.fullmatch(r"[a-z0-9_.-]+", raw_alias, re.I):
+                continue
+            low = raw_alias.lower()
+            if low in segs or (len(low) >= 3 and low in subtokens):
+                matched.add(t)
+                break
+    return matched
 
 
 def score_lesson(
@@ -197,7 +262,13 @@ def score_lesson(
     if matched_pats:
         score += 3 + int(any("**" not in pat or pat.endswith("/" + PurePosixPath(p).name) for p, pat in matched_pats))
     lowered = (text or "").lower()
-    return score + (sum(1 for kw in lesson.get("keywords", []) if kw and kw.lower() in lowered) if lowered else 0)
+    if lowered:
+        score += sum(
+            _keyword_weight(kw)
+            for kw in lesson.get("keywords", [])
+            if kw and _contains_term(lowered, kw)
+        )
+    return score
 
 
 def recall(
@@ -205,15 +276,21 @@ def recall(
     paths: list[str] | None = None, text: str = "", limit: int = 8, exclude: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     cfg = load_config(workspace)
-    norm_paths = [_rel(p, workspace) for p in (paths or ())]
+    all_lessons = load_lessons(workspace)
+    effective_aliases = {k: list(v) for k, v in cfg["tag_aliases"].items()}
+    for lesson in all_lessons:
+        for tag in _lesson_tags(lesson):
+            effective_aliases.setdefault(tag, [])
+    mentioned_paths = _extract_mentioned_paths(text)
+    norm_paths = list(dict.fromkeys(_rel(p, workspace) for p in [*(paths or ()), *mentioned_paths]))
     active_tags = (
         (set(tags or ()) - {"*"})
-        | tags_in_text(text, cfg["tag_aliases"])
-        | tags_in_paths(norm_paths, cfg["tag_aliases"])
+        | tags_in_text(text, effective_aliases)
+        | tags_in_paths(norm_paths, effective_aliases)
     )
     areas_set, exclude_set, proj_tags = set(areas or ()), set(exclude or ()), set(cfg["project_aliases"])
     ranked = []
-    for lesson in load_lessons(workspace):
+    for lesson in all_lessons:
         if lesson["id"] in exclude_set:
             continue
         score = score_lesson(lesson, active_tags=active_tags, project_tags=proj_tags,
@@ -259,10 +336,13 @@ def scan(*, workspace: Path, changed_only: bool = False) -> list[dict[str, Any]]
 
 
 def _tokens(text: str) -> set[str]:
-    """提取英文词元与中文滑动重叠二字词元，提升中文标题查重准确率。"""
+    """提取英文词元与去停用词后的中文滑动重叠二字词元，提升中文标题查重准确率。"""
     words = set(re.findall(r"[a-z0-9_]{3,}", text.lower()))
     cjk = {s[i:i + 2] for s in re.findall(r"[\u4e00-\u9fff]{2,}", text) for i in range(len(s) - 1)}
-    return words | cjk
+    filtered_cjk = cjk - _ZH_STOP_BIGRAMS
+    if words or filtered_cjk:
+        return words | filtered_cjk
+    return cjk
 
 
 def similar(workspace: Path, title: str, keywords: list[str]) -> list[tuple[float, dict[str, Any]]]:
@@ -471,6 +551,7 @@ def _build_parser() -> argparse.ArgumentParser:
             p.add_argument("--force", action="store_true", help="忽略疑似重复提示强制新建")
         elif name == "noop":
             p.add_argument("--reason", required=True, help="无需新增经验的简短原因")
+            p.add_argument("--conversation", default="", help="可选：仅标记指定会话 ID")
     for hname, hhelp in (("hook", "前置召回钩子入口（Antigravity PreInvocation / Codex UserPromptSubmit）"),
                          ("stop-hook", "回合结束钩子入口（Antigravity Stop / Codex Stop）")):
         hp = sub.add_parser(hname, help=hhelp)
@@ -496,7 +577,8 @@ def main(argv: list[str] | None = None) -> int:
     ws = resolve_workspace(getattr(args, "workspace", "") or None)
     if args.cmd == "noop":
         count = lesson_hooks.mark_noop(
-            args.reason, workspace=ws, lesson_dirs_fn=active_lesson_dirs, list_files_fn=list_workspace_files
+            args.reason, workspace=ws, lesson_dirs_fn=active_lesson_dirs, list_files_fn=list_workspace_files,
+            conversation=args.conversation,
         )
         print(f"lessons noop: 已标记 {count} 个活跃会话完成复盘（{args.reason}）。")
         return 0
