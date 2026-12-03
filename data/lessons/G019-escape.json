@@ -1,0 +1,40 @@
+{
+  "id": "G019",
+  "title": "禁止模态框内先按 Escape 关闭子浮层或未经并发压测压缩浏览器等待",
+  "status": "active",
+  "severity": "error",
+  "scope": {
+    "tags": [
+      "playwright",
+      "modal-overlay",
+      "state-lifecycle"
+    ],
+    "areas": [],
+    "paths": []
+  },
+  "keywords": [
+    "Escape",
+    "模态框",
+    "子浮层",
+    "并发上限",
+    "UI等待",
+    "git log"
+  ],
+  "symptom": "提速改动后模态框内定时设置失败、外层确认弹窗意外关闭，多并发场景下动态表单控件填充出现 30s 超时",
+  "root_cause": "Escape 会连带关闭外层模态确认弹窗，盲目压短等待或拉高并发会导致前端受控组件尚未完成挂载/卸载就触发误操作",
+  "rule": "模态弹窗内关闭日期/时间子浮层时必须先点击对话框标题或空白区，禁止先按 Escape；禁止在未经真实多浏览器并发压测的情况下缩短 UI 等待或提高并发上限，回退时先核对 git log 找到退化前基线提交而非仅 checkout HEAD",
+  "detect": [],
+  "enforcement": {
+    "level": "checklist",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-12-01",
+    "commit": "",
+    "cost_minutes": 0
+  },
+  "occurrences": [
+    "2026-12-01"
+  ],
+  "last_verified": "2026-12-01"
+}

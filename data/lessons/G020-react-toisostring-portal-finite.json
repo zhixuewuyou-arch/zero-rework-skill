@@ -1,0 +1,40 @@
+{
+  "id": "G020",
+  "title": "React 日期时间输入中间态直调 toISOString 致白屏，弹层需用 Portal + finite 校验",
+  "status": "active",
+  "severity": "error",
+  "scope": {
+    "tags": [
+      "react-ui",
+      "browser-dom",
+      "modal-overlay"
+    ],
+    "areas": [],
+    "paths": []
+  },
+  "keywords": [
+    "datetime-local",
+    "toISOString",
+    "RangeError",
+    "createPortal",
+    "overflow",
+    "白屏"
+  ],
+  "symptom": "手写修改日期数字时页面直接跳转空白页，且表格底部的绝对定位弹层被 overflow 容器截断并撑出滚动条",
+  "root_cause": "浏览器在输入中间态会将 datetime-local 的 value 置为空或非法日期，new Date(v).toISOString() 抛出 RangeError: Invalid time value 崩溃整棵组件树；overflow-x:auto 容器对内部 absolute 弹层同步触发垂直裁剪",
+  "rule": "严禁在 React render 阶段对未校验的日期字符串调用 new Date(s).toISOString()；自定义日期弹层需用 createPortal(..., body) + fixed 定位防表格裁剪",
+  "detect": [],
+  "enforcement": {
+    "level": "code",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-12-02",
+    "commit": "",
+    "cost_minutes": 15
+  },
+  "occurrences": [
+    "2026-12-02"
+  ],
+  "last_verified": "2026-12-02"
+}

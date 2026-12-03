@@ -1,0 +1,43 @@
+{
+  "id": "G022",
+  "title": "适配器跨类重构与定时日期分支必须做AST子类全检及跨日G3干跑",
+  "status": "active",
+  "severity": "warn",
+  "scope": {
+    "tags": [
+      "playwright",
+      "python-runtime",
+      "static-analysis",
+      "e2e-verification"
+    ],
+    "areas": [
+      "adapter",
+      "testing"
+    ],
+    "paths": []
+  },
+  "keywords": [
+    "AST",
+    "子类方法",
+    "cross-day",
+    "G3 dry-run",
+    "popover"
+  ],
+  "symptom": "仅用当日时间与无尾部标签测试通过，跨日换日期分支或末尾带#标签时立即崩溃或被浮层遮挡",
+  "root_cause": "当日默认路径与纯文本路径跳过日期切换及联想浮层逻辑，静态单类检查无法发现兄弟基类方法缺失",
+  "rule": "修改或抽离基类/子类方法后须对所有具体子类跑AST self.<method>全检；定时调度G3干跑必须覆盖跨日/跨月与尾部#话题联想弹窗等非默认分支",
+  "detect": [],
+  "enforcement": {
+    "level": "checklist",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-12-02",
+    "commit": "",
+    "cost_minutes": 25
+  },
+  "occurrences": [
+    "2026-12-02"
+  ],
+  "last_verified": "2026-12-02"
+}

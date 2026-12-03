@@ -1,0 +1,42 @@
+{
+  "id": "G024",
+  "title": "新增跨模块函数调用须用AST未定义符号全检防漏导入",
+  "status": "active",
+  "severity": "error",
+  "scope": {
+    "tags": [
+      "python-runtime",
+      "static-analysis",
+      "error-handling"
+    ],
+    "areas": [
+      "plugin",
+      "testing"
+    ],
+    "paths": []
+  },
+  "keywords": [
+    "NameError",
+    "AST",
+    "py_compile",
+    "import",
+    "未定义符号"
+  ],
+  "symptom": "py_compile 全部通过，但运行时立刻因漏写 import 触发 NameError，且被外层宽泛 except 吞成通用检查异常",
+  "root_cause": "Python 字节码编译不校验自由变量是否已 import，新增跨模块函数调用时漏写 import 行会被 py_compile 放过，且外层宽泛 except Exception 会掩盖真实 NameError",
+  "rule": "修改子包或插件并新增跨模块函数调用后，除 py_compile 外必须对受影响目录跑 AST Load-vs-Def 未定义符号扫描，py_compile 不会捕获漏导入导致的 NameError",
+  "detect": [],
+  "enforcement": {
+    "level": "checklist",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-12-03",
+    "commit": "",
+    "cost_minutes": 10
+  },
+  "occurrences": [
+    "2026-12-03"
+  ],
+  "last_verified": "2026-12-03"
+}

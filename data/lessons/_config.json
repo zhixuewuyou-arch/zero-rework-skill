@@ -6,7 +6,12 @@
       "page.evaluate",
       "locator",
       "浏览器自动化",
-      "自动化脚本"
+      "自动化脚本",
+      "nth",
+      ".last",
+      "post_data_json",
+      "get_by_text",
+      "asyncio.event"
     ],
     "browser-dom": [
       "dom",
@@ -62,7 +67,12 @@
       "popover",
       "modal",
       "dialog",
-      "intercepts pointer events"
+      "intercepts pointer events",
+      "escape",
+      "子浮层",
+      "模态框",
+      "dismiss",
+      "blur"
     ],
     "state-lifecycle": [
       "卸载",
@@ -112,7 +122,11 @@
       "dry run",
       "请测试",
       "真实入口",
-      "端到端验证"
+      "端到端验证",
+      "g3",
+      "cross-day",
+      "跨日",
+      "headless=false"
     ],
     "windows-cli": [
       "windows",
@@ -133,6 +147,25 @@
       "timezone",
       "asia/shanghai",
       "虚拟环境"
+    ],
+    "react-ui": [
+      "react",
+      "createportal",
+      "portal",
+      "toisostring",
+      "datetime-local",
+      "overflow",
+      "白屏",
+      "前端组件"
+    ],
+    "static-analysis": [
+      "ast",
+      "py_compile",
+      "nameerror",
+      "静态检查",
+      "未定义符号",
+      "漏导入",
+      "子类全检"
     ]
   },
   "rework_patterns": [

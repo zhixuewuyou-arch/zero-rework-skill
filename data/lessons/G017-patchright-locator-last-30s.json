@@ -1,0 +1,54 @@
+{
+  "id": "G017",
+  "title": "Patchright下过滤或单元素locator调用.last返回空导致30s超时",
+  "status": "active",
+  "severity": "warn",
+  "scope": {
+    "tags": [
+      "playwright",
+      "browser-dom",
+      "e2e-verification"
+    ],
+    "areas": [],
+    "paths": []
+  },
+  "keywords": [
+    "patchright",
+    ".last",
+    "nth(-1)",
+    "is_disabled",
+    "TimeoutError",
+    "count()",
+    "headless=False"
+  ],
+  "symptom": "playwright无头自测通过，但生产worker(patchright+headless=False)报Locator.is_disabled或click等待30000ms超时，尽管DOM中按钮真实可见且可点",
+  "root_cause": "当前patchright实现中对filter或单匹配定位器调用.last(nth=-1)会让count()返回0，进而引发后续is_disabled/click/evaluate挂起30s",
+  "rule": "禁止在 Patchright 定位器上直接调用 .last，统一先 await loc.count() 再用显式非负 nth(count - 1)；浏览器干跑须与生产运行模式（驱动类型、有头/无头与窗口参数）保持一致",
+  "detect": [
+    {
+      "pattern": "\\.last\\.(click|is_disabled|is_visible|evaluate|fill)\\(",
+      "paths": [
+        "**/*.py"
+      ],
+      "severity": "warn",
+      "message": "Patchright 对定位器调用 .last 可能返回空并触发 30s 超时，请先 count() 再用显式非负 nth(count - 1)，确需保留请注明 lesson-ok: G017。"
+    }
+  ],
+  "enforcement": {
+    "level": "check",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-12-01",
+    "commit": "",
+    "cost_minutes": 45
+  },
+  "occurrences": [
+    "2026-12-01",
+    "2026-12-02"
+  ],
+  "last_verified": "2026-12-02",
+  "notes": [
+    "2026-12-02: 复查适配器代码发现仍有确认按钮调用 .last.click()，已统一改为先取 count() 再用显式非负 nth(count - 1) 并确认生产代码零残留"
+  ]
+}

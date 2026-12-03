@@ -47,6 +47,8 @@ AI 在新对话中会遗忘上次排障踩过的坑，但持久化的结构化�
 - `e2e-verification`：真实业务主入口受保护干跑与交付前门禁纪律
 - `windows-cli`：Windows 命令行（`cmd /c` / PowerShell / 钩子路径）及隔离沙盒桌面交互规律
 - `python-runtime`：Python 运行时环境、虚拟环境依赖边界与跨平台时区/编码陷阱
+- `react-ui`：React 渲染异常、Portal 定位层与受控表单输入校验规律
+- `static-analysis`：AST 子类全检、跨模块未定义符号扫描与编译期静态门禁
 
 ## 五、五级防线加固阶梯
 

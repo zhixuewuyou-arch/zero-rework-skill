@@ -1,0 +1,40 @@
+{
+  "id": "G023",
+  "title": "编辑页严禁全页文本轮询验证码，固定登录态默认关闭主动滑块检测",
+  "status": "active",
+  "severity": "error",
+  "scope": {
+    "tags": [
+      "playwright",
+      "browser-dom",
+      "rich-editor"
+    ],
+    "areas": [],
+    "paths": []
+  },
+  "keywords": [
+    "get_by_text",
+    "验证码",
+    "滑块",
+    "安全验证",
+    "误报",
+    "编辑器"
+  ],
+  "symptom": "文章正文包含‘安全验证’等字样时，导入正文后立即误报出现滑块验证并卡死在人工等待循环。",
+  "root_cause": "自动化脚本调用无作用域 page.get_by_text('安全验证', exact=False) 扫描整页，会把富文本或 Markdown 编辑器里的正文内容误判为验证码弹窗。",
+  "rule": "带富文本/Markdown 编辑器的页面严禁使用无作用域 page.get_by_text 扫描验证码关键词；固定登录态下默认关闭全页主动滑块轮询，真遇平台风控交由外层回执守卫或限定弹窗容器作用域识别。",
+  "detect": [],
+  "enforcement": {
+    "level": "checklist",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-12-03",
+    "commit": "",
+    "cost_minutes": 0
+  },
+  "occurrences": [
+    "2026-12-03"
+  ],
+  "last_verified": "2026-12-03"
+}

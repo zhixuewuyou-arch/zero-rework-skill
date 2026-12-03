@@ -1,0 +1,38 @@
+{
+  "id": "G021",
+  "title": "Patchright request.post_data_json 非 JSON 时抛 Error 而非 ValueError",
+  "status": "active",
+  "severity": "warn",
+  "scope": {
+    "tags": [
+      "playwright",
+      "idempotency-guard",
+      "error-handling"
+    ],
+    "areas": [],
+    "paths": []
+  },
+  "keywords": [
+    "post_data_json",
+    "Error",
+    "multipart",
+    "form-urlencoded"
+  ],
+  "symptom": "拦截表单或 multipart/form-data POST 请求调用 request.post_data_json 时触发 unhandled Error traceback。",
+  "root_cause": "Patchright 的 post_data_json 在请求体非合法 JSON 时抛出 patchright._impl._errors.Error，而非标准库 ValueError/TypeError。",
+  "rule": "在路由守卫与抓包助手中读取 request.post_data_json 必须捕获宽泛 Exception 并写诊断后安全回退，避免遗漏 patchright._impl._errors.Error 导致事件监听器异常或静默超时。",
+  "detect": [],
+  "enforcement": {
+    "level": "code",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-12-02",
+    "commit": "",
+    "cost_minutes": 10
+  },
+  "occurrences": [
+    "2026-12-02"
+  ],
+  "last_verified": "2026-12-02"
+}

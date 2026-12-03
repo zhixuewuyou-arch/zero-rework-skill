@@ -1,0 +1,39 @@
+{
+  "id": "G018",
+  "title": "Playwright关闭下拉弹层避免被遮罩拦截超时的写法与事件唤醒",
+  "status": "active",
+  "severity": "info",
+  "scope": {
+    "tags": [
+      "playwright",
+      "modal-overlay"
+    ],
+    "areas": [],
+    "paths": []
+  },
+  "keywords": [
+    "dismiss",
+    "Escape",
+    "force=True",
+    "asyncio.Event",
+    "performance",
+    "sleep"
+  ],
+  "symptom": "弹层关闭时对标题或外层区域直接click(timeout=2000)因遮罩层拦截每次耗尽超时，单次发布累计浪费8-15秒",
+  "root_cause": "未显式指定短超时和Escape优先时，Playwright对被遮挡元素执行actionability等待直至默认超时",
+  "rule": "普通页面关闭下拉弹层可使用 blur + 短超时点击空白区（若身处模态弹窗内，严禁先按 Escape，见 G019）；多图上传等异步响应使用 asyncio.Event 在 on('response') 中即时唤醒，替代固定 sleep 或慢轮询",
+  "detect": [],
+  "enforcement": {
+    "level": "note",
+    "refs": []
+  },
+  "evidence": {
+    "date": "2026-12-01",
+    "commit": "",
+    "cost_minutes": 25
+  },
+  "occurrences": [
+    "2026-12-01"
+  ],
+  "last_verified": "2026-12-01"
+}
