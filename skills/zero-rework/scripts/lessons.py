@@ -10,6 +10,7 @@
   hit        记录已知经验再次复发，并在需要升级防线时输出提醒。
   noop       标记当前工作区代码改动已复盘且无新增可复用陷阱，免除收尾钩子追问。
   audit      合并校验全局 G### 与当前项目 P### 档案结构、正则及项目内关联单测引用。
+  evolve     查看、从漏网样本提炼、屏蔽或晋升项目动态排障词表（v1.3.0）。
   hook       前置召回钩子入口（兼容 Antigravity PreInvocation 与 OpenAI Codex UserPromptSubmit）。
   stop-hook  回合结束钩子入口（兼容 Antigravity Stop 与 OpenAI Codex Stop，异常静默返回 {}）。
 
@@ -35,6 +36,7 @@ from typing import Any
 SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
+import lesson_adaptive  # noqa: E402
 import lesson_hooks  # noqa: E402
 from lesson_hooks import list_workspace_files  # noqa: E402
 
@@ -120,16 +122,21 @@ def _merge_aliases(cfg: dict[str, Any]) -> dict[str, list[str]]:
 
 
 def load_config(workspace: Path) -> dict[str, Any]:
-    """合并全局配置与当前项目（若有）的别名及信号词配置。"""
+    """合并全局配置与当前项目（若有）的别名、静态基线及动态信号词配置。"""
     gcfg, pcfg = _read_json(global_lessons_dir() / "_config.json"), _read_json(project_lessons_dir(workspace) / "_config.json")
     tag_aliases, proj_aliases = _merge_aliases(gcfg), _merge_aliases(pcfg)
     for k, vals in proj_aliases.items():
         tag_aliases.setdefault(k, []).extend(vals)
+    learned = lesson_adaptive.active_learned_patterns(pcfg)
+    learned_rework = [k for k, v in learned.items() if v.get("kind") == "rework"]
+    learned_trouble = [k for k, v in learned.items() if v.get("kind") != "rework"]
     return {
         "tag_aliases": tag_aliases,
         "project_aliases": proj_aliases,
-        "rework_patterns": list(dict.fromkeys([*gcfg.get("rework_patterns", []), *pcfg.get("rework_patterns", [])])),
-        "troubleshoot_patterns": list(dict.fromkeys([*gcfg.get("troubleshoot_patterns", []), *pcfg.get("troubleshoot_patterns", [])])),
+        "rework_patterns": list(dict.fromkeys([*gcfg.get("rework_patterns", []), *pcfg.get("rework_patterns", []), *learned_rework])),
+        "troubleshoot_patterns": list(dict.fromkeys([*gcfg.get("troubleshoot_patterns", []), *pcfg.get("troubleshoot_patterns", []), *learned_trouble])),
+        "learned_patterns": learned,
+        "suppressed_patterns": list(pcfg.get("suppressed_patterns") or []),
         "max_inject": int(pcfg.get("max_inject") or gcfg.get("max_inject") or 6),
     }
 
@@ -380,6 +387,34 @@ def _choose_layer(layer_arg: str, workspace: Path, tags: list[str], paths: list[
     return "global"
 
 
+def _settle_outcome(
+    workspace: Path, *, lesson_id: str, layer: str, tags: list[str], keywords: list[str],
+) -> None:
+    """将本次经验归档反馈给项目动态词表（确认加分、注册项目标签、漏网抓包与自进化）。"""
+    cfg = load_config(workspace)
+    gcfg = _read_json(global_lessons_dir() / "_config.json")
+    global_tags = set(_merge_aliases(gcfg))
+    existing_patterns = set(cfg["rework_patterns"]) | set(cfg["troubleshoot_patterns"])
+    session = lesson_hooks.settle_active_session(workspace)
+    summary = lesson_adaptive.record_confirmed_outcome(
+        project_lessons_dir(workspace),
+        global_tags=global_tags,
+        existing_patterns=existing_patterns,
+        session_state=session,
+        lesson_id=lesson_id,
+        layer=layer,
+        tags=tags,
+        keywords=keywords,
+        today=_today(),
+    )
+    if summary["tags_registered"]:
+        print(f"项目标签自注册：已将 {summary['tags_registered']} 加入项目 _config.json")
+    if summary["learned"]:
+        print(f"词表自进化：已从漏网排障句学入项目动态词 {summary['learned']}")
+    if summary["evicted"]:
+        print(f"词表容量淘汰：已淘汰低效旧词 {summary['evicted']}")
+
+
 def cmd_add(args: argparse.Namespace, workspace: Path) -> int:
     keywords = _csv(args.keywords)
     dupes = similar(workspace, args.title, keywords)
@@ -412,6 +447,7 @@ def cmd_add(args: argparse.Namespace, workspace: Path) -> int:
     print(f"已归档至{'全局共性经验库' if layer == 'global' else '当前项目经验库'} ({lesson_id})：{path}")
     if not tags and not keywords and not paths:
         print("提示：当前条目未设置 tags/keywords/paths，后续可能无法被自动召回，请补充适用标签。")
+    _settle_outcome(workspace, lesson_id=lesson_id, layer=layer, tags=tags, keywords=keywords)
     return 0
 
 
@@ -425,7 +461,7 @@ def _find(workspace: Path, lesson_id: str) -> dict[str, Any]:
 def cmd_hit(args: argparse.Namespace, workspace: Path) -> int:
     lesson = _find(workspace, args.id)
     path = lesson.pop("_file")
-    lesson.pop("_layer", None)
+    layer = lesson.pop("_layer", "global")
     lesson["occurrences"].append(_today())
     lesson["last_verified"] = _today()
     if args.note:
@@ -435,6 +471,13 @@ def cmd_hit(args: argparse.Namespace, workspace: Path) -> int:
     print(f"{lesson['id']}: 已记录第 {count} 次发生。")
     if count >= 2 and level in ("note", "checklist"):
         print(f"PROMOTE 升级提醒：已复发 {count} 次但防线仍停留在 '{level}'，请升级为 detect 正则、单测或底座代码约束。")
+    _settle_outcome(
+        workspace,
+        lesson_id=lesson["id"],
+        layer=layer,
+        tags=sorted(_lesson_tags(lesson)),
+        keywords=list(lesson.get("keywords") or []),
+    )
     return 0
 
 
@@ -495,6 +538,12 @@ def audit(workspace: Path) -> tuple[list[str], list[str]]:
         else:
             if age > STALE_DAYS:
                 advice.append(f"REVERIFY {lesson['id']}: 距上次核验已 {age} 天")
+    gcfg = _read_json(global_lessons_dir() / "_config.json")
+    global_pats = {*(gcfg.get("rework_patterns") or ()), *(gcfg.get("troubleshoot_patterns") or ())}
+    for phrase, conf in lesson_adaptive.promotion_candidates(project_lessons_dir(workspace), global_pats):
+        advice.append(
+            f"PROMOTE_PATTERN '{phrase}': 项目动态词已确认命中 {conf} 次且 0 误报，可运行 `lessons.py evolve --promote \"{phrase}\"` 晋升全局"
+        )
     return errors, advice
 
 
@@ -511,6 +560,43 @@ def stop_hook_payload(stdin_text: str, *, client: str = "auto") -> dict[str, Any
     return lesson_hooks.stop_payload(stdin_text, client=client, **_hook_deps())
 
 
+def cmd_evolve(args: argparse.Namespace, workspace: Path) -> int:
+    """查看或演化当前项目的动态排障词表（上限 20 词，支持防误报屏蔽与晋升全局）。"""
+    proj_dir = project_lessons_dir(workspace)
+    if args.promote:
+        target = lesson_adaptive.promote_pattern(proj_dir, global_lessons_dir() / "_config.json", args.promote)
+        print(f"已将高置信词条 '{args.promote}' 晋升到全局 {target}。")
+        return 0
+    if args.suppress:
+        lesson_adaptive.suppress_pattern(proj_dir, args.suppress)
+        print(f"已将词条 '{args.suppress}' 移入本项目忽略名单。")
+        return 0
+    if args.add:
+        ok, evicted = lesson_adaptive.add_learned_pattern(
+            proj_dir, args.add, kind=args.kind, today=_today(), allow_unsuppress=True,
+        )
+        msg = f"已添加项目动态词 '{args.add}' ({args.kind})。" if ok else f"项目动态词 '{args.add}' 已存在。"
+        if evicted:
+            msg += f" 容量已满，自动淘汰旧词 '{evicted}'。"
+        print(msg)
+        return 0
+    cfg = load_config(workspace)
+    existing = set(cfg["rework_patterns"]) | set(cfg["troubleshoot_patterns"])
+    res = lesson_adaptive.evolve_from_missed(proj_dir, existing_patterns=existing, today=_today())
+    summary = lesson_adaptive.status_summary(proj_dir)
+    print(f"项目动态词表 ({proj_dir.parent.name}): 活跃 {len(summary['learned'])}/{lesson_adaptive.MAX_LEARNED_PATTERNS} 词，"
+          f"忽略名单 {len(summary['suppressed'])} 词，待提炼漏网样本 {res['pending']} 条。")
+    if res["learned"]:
+        print(f"本次自动提炼新增：{res['learned']}")
+    if res["evicted"]:
+        print(f"容量淘汰旧词：{res['evicted']}")
+    for phrase, entry in sorted(summary["learned"].items()):
+        print(f"  - {phrase} [{entry.get('kind', 'troubleshoot')}] "
+              f"confirmed={entry.get('confirmed', 0)} false_alarm={entry.get('false_alarm', 0)} "
+              f"last_seen={entry.get('last_seen', '-')}")
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -519,7 +605,8 @@ def _build_parser() -> argparse.ArgumentParser:
                        ("scan", "对工作区运行静态正则扫描（兼容非 Git 目录）"),
                        ("add", "新增一条全局共性（G###）或项目私有（P###）经验"),
                        ("hit", "记录已知经验再次复发"), ("noop", "标记当前工作区代码改动已复盘且无需新增经验"),
-                       ("audit", "合并校验全局 G### 与当前项目 P### 经验库健康度")):
+                       ("audit", "合并校验全局 G### 与当前项目 P### 经验库健康度"),
+                       ("evolve", "查看、提炼、屏蔽或晋升项目动态排障词表")):
         p = sub.add_parser(name, help=text)
         p.add_argument("--workspace", default="", help="目标项目根目录（默认自动识别当前工作区）")
         if name == "recall":
@@ -552,6 +639,11 @@ def _build_parser() -> argparse.ArgumentParser:
         elif name == "noop":
             p.add_argument("--reason", required=True, help="无需新增经验的简短原因")
             p.add_argument("--conversation", default="", help="可选：仅标记指定会话 ID")
+        elif name == "evolve":
+            p.add_argument("--add", default="", help="手动添加一条项目动态词条")
+            p.add_argument("--kind", choices=("troubleshoot", "rework"), default="troubleshoot", help="词条类别")
+            p.add_argument("--suppress", default="", help="将误报词条移入项目忽略名单")
+            p.add_argument("--promote", default="", help="将高置信项目词晋升到全局基线词表")
     for hname, hhelp in (("hook", "前置召回钩子入口（Antigravity PreInvocation / Codex UserPromptSubmit）"),
                          ("stop-hook", "回合结束钩子入口（Antigravity Stop / Codex Stop）")):
         hp = sub.add_parser(hname, help=hhelp)
@@ -576,12 +668,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     ws = resolve_workspace(getattr(args, "workspace", "") or None)
     if args.cmd == "noop":
+        matched_out: list[str] = []
         count = lesson_hooks.mark_noop(
             args.reason, workspace=ws, lesson_dirs_fn=active_lesson_dirs, list_files_fn=list_workspace_files,
-            conversation=args.conversation,
+            conversation=args.conversation, matched_out=matched_out,
         )
         print(f"lessons noop: 已标记 {count} 个活跃会话完成复盘（{args.reason}）。")
+        if matched_out:
+            tripped = lesson_adaptive.record_false_alarm(project_lessons_dir(ws), matched_out, today=_today())
+            if tripped:
+                print(f"误报熔断：已将高误报项目词 {tripped} 移入忽略名单。")
         return 0
+    if args.cmd == "evolve":
+        return cmd_evolve(args, ws)
     if args.cmd == "recall":
         found = recall(workspace=ws, tags=set(_csv(args.tags)) | set(_csv(args.platform)),
                        areas=set(_csv(args.area)), paths=_csv(args.files), text=args.text, limit=args.limit)

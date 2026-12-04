@@ -915,6 +915,161 @@ def test_summarize_trace_urlencoded_and_secret_redaction(tmp_path):
     assert "secret-1" not in report and "pw1" not in report and "sess-9" not in report
 
 
+def test_cross_turn_troubleshoot_carry_and_reset(tmp_path, monkeypatch):
+    """校验 2 轮排障惯性跨轮保留，且触发 Stop 提醒或消耗完后自动清零防后续误拦。"""
+    lessons, _ = _load_lessons(tmp_path, monkeypatch, seed_global=True)
+    ws = tmp_path / "carry_proj"
+    ws.mkdir()
+    code_file = ws / "app.py"
+    code_file.write_text("v = 1\n", encoding="utf-8")
+
+    def _hook(text: str):
+        return lessons.hook_payload(json.dumps({
+            "conversationId": "conv-carry",
+            "workspacePaths": [str(ws)],
+            "lastUserInput": text,
+        }, ensure_ascii=False))
+
+    def _stop(text: str):
+        return lessons.stop_hook_payload(json.dumps({
+            "conversationId": "conv-carry",
+            "workspacePaths": [str(ws)],
+            "lastUserInput": text,
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": True,
+        }, ensure_ascii=False))
+
+    # 第 1 轮命中排障，第 2 轮只读查原因，第 3 轮普通指令动代码 -> Stop 必须提醒
+    _hook("这里依然失败，先别改")
+    assert _stop("这里依然失败，先别改") == {}
+    _hook("帮我看一下")
+    assert _stop("帮我看一下") == {}
+    _hook("按刚才说的处理")
+    code_file.write_text("v = 2\n", encoding="utf-8")
+    res = _stop("按刚才说的处理")
+    assert res.get("decision") == "continue"
+
+    # 提醒过一次后惯性复位：第 4 轮正常改代码不再弹窗
+    _hook("调个按钮边距")
+    code_file.write_text("v = 3\n", encoding="utf-8")
+    assert _stop("调个按钮边距") == {}
+
+
+def test_adaptive_missed_trigger_auto_evolve_and_project_tag_registration(tmp_path, monkeypatch):
+    """校验未命中词表的真入账会抓漏并攒够 3 条自进化出新词，同时自动注册项目私有标签。"""
+    lessons, data_root = _load_lessons(tmp_path, monkeypatch, seed_global=False)
+    (data_root / "lessons" / "_config.json").write_text(
+        json.dumps({"tag_aliases": {"playwright": ["playwright"]}, "troubleshoot_patterns": ["修复"]}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    ws = tmp_path / "evolve_proj"
+    ws.mkdir()
+
+    # 连续 3 次用内置词表之外的独特口语“又卡死翻车了”并产坑入账（无任何代码修改也不需 Stop）
+    prompts = [
+        ("会话A遇到又卡死翻车了快救命", "账本锁竞争导致卡死一", "加文件锁超时"),
+        ("客户刚说又卡死翻车了怎么弄", "预览弹窗阻塞渲染线程二", "改异步渲染"),
+        ("刚才后台又卡死翻车了快看看", "缓存句柄未释放泄漏三", "上下文及时关闭"),
+    ]
+    for idx, (prompt, title, rule) in enumerate(prompts, 1):
+        lessons.hook_payload(json.dumps({
+            "conversationId": f"conv-missed-{idx}",
+            "workspacePaths": [str(ws)],
+            "lastUserInput": prompt,
+        }, ensure_ascii=False))
+        assert lessons.main([
+            "add", "--workspace", str(ws), "--layer", "project",
+            "--title", title, "--rule", rule, "--symptom", "页面卡死", "--root-cause", "并发锁死",
+            "--platforms", "miniapp_pay", "--keywords", f"pay_kw_{idx}",
+        ]) == 0
+
+    cfg = lessons.load_config(ws)
+    assert "miniapp_pay" in cfg["project_aliases"]
+    assert any("卡死翻车" in p for p in cfg["troubleshoot_patterns"]), cfg["troubleshoot_patterns"]
+
+    # 自进化后的第 4 次再说这句口语，PreInvocation 已可命中排障词表（带进 had_troubleshoot）
+    lessons.hook_payload(json.dumps({
+        "conversationId": "conv-learned-hit",
+        "workspacePaths": [str(ws)],
+        "lastUserInput": "今天又卡死翻车了",
+    }, ensure_ascii=False))
+    state = lessons.lesson_hooks._read_state(lessons.lesson_hooks.state_path("conv-learned-hit"))
+    assert state and state["had_troubleshoot"] is True and state["matched_learned"]
+
+
+def test_adaptive_false_alarm_circuit_breaker_and_capacity_eviction(tmp_path, monkeypatch):
+    """校验误报达阈值自动熔断移入忽略名单，以及超出 20 词上限时自动淘汰低效旧词。"""
+    lessons, data_root = _load_lessons(tmp_path, monkeypatch, seed_global=False)
+    ws = tmp_path / "breaker_proj"
+    ws.mkdir()
+    src = ws / "worker.py"
+    src.write_text("n = 1\n", encoding="utf-8")
+    proj_dir = data_root / "projects" / ws.name / "lessons"
+
+    # 1. 手动加一个容易误报的动态词“加个封面”，连续 3 次被 noop 销账后自动熔断屏蔽
+    assert lessons.main(["evolve", "--workspace", str(ws), "--add", "加个封面"]) == 0
+    for round_idx in range(1, 4):
+        lessons.hook_payload(json.dumps({
+            "conversationId": "conv-fa",
+            "workspacePaths": [str(ws)],
+            "lastUserInput": f"第{round_idx}次需求：加个封面按钮",
+        }, ensure_ascii=False))
+        src.write_text(f"n = {round_idx + 1}\n", encoding="utf-8")
+        assert lessons.main(["noop", "--workspace", str(ws), "--conversation", "conv-fa", "--reason", "正常需求"]) == 0
+
+    cfg_after_trip = lessons.load_config(ws)
+    assert "加个封面" not in cfg_after_trip["learned_patterns"]
+    assert "加个封面" in cfg_after_trip["suppressed_patterns"]
+
+    # 2. 塞满 20 个动态词并给 19 个设为高命中，1 个设为低效；加入第 21 个时应精准淘汰低效词
+    for i in range(19):
+        lessons.lesson_adaptive.add_learned_pattern(proj_dir, f"高频词{i:02d}", today="2026-12-01")
+    lessons.lesson_adaptive.add_learned_pattern(proj_dir, "低效废词", today="2025-01-01")
+    pcfg = json.loads((proj_dir / "_config.json").read_text(encoding="utf-8"))
+    for i in range(19):
+        pcfg["learned_patterns"][f"高频词{i:02d}"]["confirmed"] = 5
+    pcfg["learned_patterns"]["低效废词"]["confirmed"] = 0
+    pcfg["learned_patterns"]["低效废词"]["false_alarm"] = 2
+    (proj_dir / "_config.json").write_text(json.dumps(pcfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    ok, evicted = lessons.lesson_adaptive.add_learned_pattern(proj_dir, "第21个新词", today="2026-12-05")
+    assert ok is True and evicted == "低效废词"
+    final_learned = lessons.load_config(ws)["learned_patterns"]
+    assert len(final_learned) == 20 and "第21个新词" in final_learned and "低效废词" not in final_learned
+
+
+def test_adaptive_evolve_promote_and_audit_hint(tmp_path, monkeypatch):
+    """校验高置信项目动态词会在 audit 提示晋升，且 evolve --promote 可升入全局词表。"""
+    lessons, data_root = _load_lessons(tmp_path, monkeypatch, seed_global=False)
+    (data_root / "lessons" / "_config.json").write_text(
+        json.dumps({"rework_patterns": [], "troubleshoot_patterns": []}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    ws = tmp_path / "promote_proj"
+    ws.mkdir()
+    assert lessons.main(["evolve", "--workspace", str(ws), "--add", "白屏卡住"]) == 0
+    for idx in range(3):
+        lessons.hook_payload(json.dumps({
+            "conversationId": f"conv-prom-{idx}",
+            "workspacePaths": [str(ws)],
+            "lastUserInput": f"第{idx}次打开直接白屏卡住",
+        }, ensure_ascii=False))
+        assert lessons.main([
+            "add", "--workspace", str(ws), "--layer", "project", "--force",
+            "--title", f"白屏卡住场景{idx}", "--rule", "检查资源异常", "--symptom", "白屏卡住", "--root-cause", "脚本超时",
+            "--tags", "playwright", "--keywords", f"kw_prom_{idx}",
+        ]) == 0
+
+    _errors, advice = lessons.audit(ws)
+    assert any("PROMOTE_PATTERN '白屏卡住'" in item for item in advice), advice
+
+    assert lessons.main(["evolve", "--workspace", str(ws), "--promote", "白屏卡住"]) == 0
+    gcfg = json.loads((data_root / "lessons" / "_config.json").read_text(encoding="utf-8"))
+    assert "白屏卡住" in gcfg["troubleshoot_patterns"]
+    assert "白屏卡住" not in lessons.load_config(ws)["learned_patterns"]
+
+
+
 
 
 

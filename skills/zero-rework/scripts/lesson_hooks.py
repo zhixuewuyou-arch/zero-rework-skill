@@ -281,7 +281,19 @@ def _event_conv_id(event: dict[str, Any], workspace: Path) -> str:
 
 
 def _matches_any(text: str, patterns: list[str]) -> bool:
-    return bool(text) and any(re.search(p, text, re.I) for p in patterns)
+    if not text:
+        return False
+    low = text.lower()
+    for p in patterns:
+        if not p:
+            continue
+        try:
+            if re.search(p, text, re.I):
+                return True
+        except re.error:
+            if p.lower() in low:
+                return True
+    return False
 
 
 def _init_state(workspace: Path, changed: set[str], ldirs: list[Path]) -> dict[str, Any]:
@@ -295,6 +307,9 @@ def _init_state(workspace: Path, changed: set[str], ldirs: list[Path]) -> dict[s
         "last_seen_input": "",
         "last_rework_input": "",
         "had_troubleshoot": False,
+        "troubleshoot_carry": 0,
+        "stop_reminded": False,
+        "matched_learned": [],
         "closed_code_sigs": sigs,
         "closed_lesson_sigs": lesson_sigs(ldirs),
     }
@@ -337,12 +352,24 @@ def pre_invocation_payload(
 
     rework = _matches_any(text, config.get("rework_patterns", []))
     troubleshoot = rework or _matches_any(text, config.get("troubleshoot_patterns", []))
-    # 收到新一轮非简短承接的用户输入时，重置本回合文件基线，隔离同仓多会话并行改动。
+    learned_map = config.get("learned_patterns") or {}
+    matched_learned = [p for p in learned_map if p and _matches_any(text, [re.escape(p)])]
+    # 收到新一轮非简短承接的用户输入时，保留最多 2 轮排障惯性（避免“先查原因再动手”丢状态）。
     if text != state.get("last_seen_input", ""):
-        if not is_continuation:
-            state["had_troubleshoot"] = troubleshoot
-        elif troubleshoot:
+        state["stop_reminded"] = False
+        if troubleshoot:
             state["had_troubleshoot"] = True
+            state["troubleshoot_carry"] = 2
+            if matched_learned:
+                state["matched_learned"] = list(dict.fromkeys([*(state.get("matched_learned") or []), *matched_learned]))
+        elif not is_continuation:
+            carry = int(state.get("troubleshoot_carry", 0) or 0)
+            if state.get("had_troubleshoot") and carry > 0:
+                state["troubleshoot_carry"] = carry - 1
+            else:
+                state["had_troubleshoot"] = False
+                state["troubleshoot_carry"] = 0
+                state["matched_learned"] = []
         state["last_seen_input"] = text
 
     cur_sigs = code_sigs(workspace, changed) if ran_scan else {}
@@ -434,8 +461,17 @@ def stop_payload(
     lessons_touched = cur_lessons != state.get("closed_lesson_sigs", {})
     state["closed_code_sigs"] = cur_code
     state["closed_lesson_sigs"] = cur_lessons
+    should_remind = bool(state.get("had_troubleshoot") and edited and not lessons_touched)
+    if lessons_touched or should_remind:
+        state["had_troubleshoot"] = False
+        state["troubleshoot_carry"] = 0
+        if should_remind:
+            state["stop_reminded"] = True
+        if lessons_touched:
+            state["matched_learned"] = []
+            state["stop_reminded"] = False
     _write_state(sfile, state)
-    if not state.get("had_troubleshoot") or not edited or lessons_touched:
+    if not should_remind:
         return {}
     preview = ", ".join(edited[:4]) + (" ..." if len(edited) > 4 else "")
     reason = (
@@ -449,18 +485,8 @@ def stop_payload(
     return {"decision": decision, "reason": reason}
 
 
-def mark_noop(
-    reason: str,
-    *,
-    workspace: Path,
-    lesson_dirs_fn: Callable[[Path], list[Path]],
-    list_files_fn: Callable[[Path, bool], list[str]],
-    conversation: str = "",
-) -> int:
-    """标记指定会话或当前工作区最近活跃会话已完成复盘，避免一刀切销账并行会话。"""
-    changed = set(list_files_fn(workspace, True)) if workspace.is_dir() else set()
-    cur_code = code_sigs(workspace, changed)
-    cur_lessons = lesson_sigs(lesson_dirs_fn(workspace))
+def _select_workspace_sessions(workspace: Path, conversation: str = "") -> list[tuple[float, Path, dict[str, Any]]]:
+    """筛选属于目标工作区的最近活跃会话状态文件列表。"""
     target_ws = os.path.normcase(str(workspace.resolve()))
     prune_stale_states()
     candidates: list[tuple[float, Path, dict[str, Any]]] = []
@@ -477,15 +503,59 @@ def mark_noop(
             mtime = 0.0
         candidates.append((mtime, sfile, state))
     if not candidates:
-        return 0
+        return []
     if not conversation:
         recent_cutoff = dt.datetime.now().timestamp() - 600
         recent = [item for item in candidates if item[0] >= recent_cutoff]
         candidates = recent or [max(candidates, key=lambda item: item[0])]
+    return candidates
+
+
+def settle_active_session(workspace: Path, conversation: str = "") -> dict[str, Any] | None:
+    """读取最近活跃会话的排障上下文并复位临时标记，供 add/hit 结算动态词表。"""
+    candidates = _select_workspace_sessions(workspace, conversation)
+    if not candidates:
+        return None
+    _mtime, sfile, state = max(candidates, key=lambda item: item[0])
+    snapshot = {
+        "last_seen_input": state.get("last_seen_input", ""),
+        "had_troubleshoot": bool(state.get("had_troubleshoot") or state.get("stop_reminded")),
+        "matched_learned": list(state.get("matched_learned") or []),
+    }
+    state["had_troubleshoot"] = False
+    state["troubleshoot_carry"] = 0
+    state["stop_reminded"] = False
+    state["matched_learned"] = []
+    _write_state(sfile, state)
+    return snapshot
+
+
+def mark_noop(
+    reason: str,
+    *,
+    workspace: Path,
+    lesson_dirs_fn: Callable[[Path], list[Path]],
+    list_files_fn: Callable[[Path, bool], list[str]],
+    conversation: str = "",
+    matched_out: list[str] | None = None,
+) -> int:
+    """标记指定会话或当前工作区最近活跃会话已完成复盘，避免一刀切销账并行会话。"""
+    changed = set(list_files_fn(workspace, True)) if workspace.is_dir() else set()
+    cur_code = code_sigs(workspace, changed)
+    cur_lessons = lesson_sigs(lesson_dirs_fn(workspace))
+    candidates = _select_workspace_sessions(workspace, conversation)
+    if not candidates:
+        return 0
     updated = 0
     for _mtime, sfile, state in candidates:
+        if matched_out is not None:
+            matched_out.extend(str(x) for x in (state.get("matched_learned") or []) if isinstance(x, str))
         state["closed_code_sigs"] = cur_code
         state["closed_lesson_sigs"] = cur_lessons
+        state["had_troubleshoot"] = False
+        state["troubleshoot_carry"] = 0
+        state["stop_reminded"] = False
+        state["matched_learned"] = []
         state["last_noop"] = reason
         _write_state(sfile, state)
         updated += 1
