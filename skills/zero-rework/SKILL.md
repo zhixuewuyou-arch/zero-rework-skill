@@ -91,7 +91,7 @@ description: >-
 | **跨项目共性** | `$HOME/.gemini/config/zero-rework-data/lessons/` | `G###` | 框架/浏览器/HTTP 通用陷阱、守卫与测试替身铁律 |
 | **单项目私有** | `$HOME/.gemini/config/zero-rework-data/projects/<项目名>/lessons/` | `P###` | 绑定特定业务站点、私有接口或特定平台怪癖 |
 
-常用命令：`recall`、`add --layer auto|global|project ...`、`hit <ID>`、`noop --reason "..."`、`scan --fail-on error`、`audit`。
+常用命令：`recall`、`add --layer auto|global|project ...`、`hit <ID>`、`noop --reason "..."`、`evolve`、`scan --fail-on error`、`audit`。
 
 ## 交付报告规范
 
@@ -108,4 +108,4 @@ description: >-
 - [scripts/guarded_dry_run_template.py](scripts/guarded_dry_run_template.py)：通用 G2/G3 真实主入口受保护干跑模板（内置真实图片素材生成、最后一跳写拦截与三重硬断言）。
 - [scripts/probe_kit.py](scripts/probe_kit.py)：节点清单导出、脱敏抓包器与 `write_probe_summary` 摘要生成器。
 - [scripts/summarize_trace.py](scripts/summarize_trace.py)：抓包汇总与前置写请求/同地址多动作冲突分析器。
-- [scripts/lessons.py](scripts/lessons.py) 与 [scripts/lesson_hooks.py](scripts/lesson_hooks.py)：双层经验 CLI 与双端钩子。
+- [scripts/lessons.py](scripts/lessons.py)、[scripts/lesson_hooks.py](scripts/lesson_hooks.py) 与 [scripts/lesson_adaptive.py](scripts/lesson_adaptive.py)：双层经验 CLI、双端钩子与项目动态词表自进化引擎。

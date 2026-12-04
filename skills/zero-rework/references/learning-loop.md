@@ -61,3 +61,23 @@ AI 在新对话中会遗忘上次排障踩过的坑，但持久化的结构化�
 | `note` | 刚记录的文字备忘 | 观察期，复发 ≥ 2 次时 `audit` 自动提示 `PROMOTE` 升级 |
 
 对经过人工审阅确需保留的特殊兜底代码，可在同行或上一行标注注释 `lesson-ok: G005 <保留原因>`（或 `P001`）显式豁免静态扫描。
+
+## 六、双层动态触发词与自进化机制（v1.3.0）
+
+为保证新项目与不同开发者的口头表达无需手动维护配置即可自动贴合、同时避免每次聊天都跑模型或误报膨胀，`zero-rework` 采用**「全局静态兜底 + 项目动态自适应（20 词上限）」**双层机制：
+
+| 层级 | 存储位置 | 生命周期与作用 |
+| --- | --- | --- |
+| **全局静态基线** | `$HOME/.gemini/config/zero-rework-data/lessons/_config.json` | 精简的高精度排障与返工基线词表；低频严重症状词（如 `白屏`、`乱码`）**不因低频淘汰** |
+| **项目动态词表** | `$HOME/.gemini/config/zero-rework-data/projects/<项目名>/lessons/_config.json`（`learned_patterns`） | 仅针对当前项目自动学习用户的习惯用语与项目黑话，**硬上限 20 词**，不污染其他项目 |
+
+### 自动进化四步闭环（平时零额外耗时）
+
+1. **跨轮排障惯性保留**：`PreInvocation` 识别到排障信号后保留最多 **2 轮**惯性（`troubleshoot_carry=2`），覆盖“先只读查一下、下一轮再动手改代码”场景；一旦入账、提醒一次或执行 `noop` 即清零。
+2. **漏网抓包（Missed Trigger Capture）**：当经验通过 `add` / `hit` 真实入账、但本轮 `had_troubleshoot=False`（说明现有词表漏掉了用户当时的说法）时，自动将脱敏后的用户输入片段记入 `projects/<项目名>/lessons/missed_triggers.jsonl`。
+3. **攒够即学 + 自动注册项目标签**：
+   - `missed_triggers.jsonl` 攒够 `>= 3` 条时自动提取高辨识度高频短语，过滤掉停用噪声词后写入项目 `learned_patterns`；
+   - 通过 `add --layer project` 新增项目经验时，自动将新出现的项目标签与关键词注册进项目 `_config.json["tag_aliases"]`。
+4. **误报熔断与淘汰晋升**：
+   - 若某动态词命中后连续通过 `noop` 销账（`false_alarm >= 3` 且有效率 `confirmed / (confirmed + false_alarm) < 0.3`），自动触发熔断移入 `suppressed_patterns` 忽略名单，不再打扰；
+   - 超过 20 词上限时自动淘汰有效率最低、命中最少且最久未用的旧词；若 `confirmed >= 3` 且零误报，`audit` 会提示可用 `lessons.py evolve --promote "<词条>"` 晋升至全局基线。
